@@ -1,0 +1,44 @@
+__pycache__/
+*.pyc
+.venv-mcp/
+tests/tmp*/
+
+# Local market data, imported files, saved studies and reports
+data/
+artifacts/
+
+# Machine-specific MCP setup and installed-skill locations
+agent-access/
+AGENT_ACCESS.md
+skills/**/references/local-service.json
+docs/superpowers/
+
+# One-off audits of private exchange exports and screenshots
+scripts/audit_binance_exports.py
+scripts/reconcile_binance_screenshots.py
+scripts/build_audit_report.py
+scripts/verify_interface.py
+tests/test_binance_export_audit.py
+tests/test_screenshot_reconciliation.py
+
+# Local environments, credentials, databases and generated output
+.venv/
+.venv*/
+.pytest_cache/
+*.sqlite
+*.sqlite3
+*.db
+.env
+.env.*
+!.env.example
+build/
+dist/
+tests/market-test-*/
+scripts/finalize_agent_checks.py
+scripts/finalize_search_checks.py
+scripts/compare_search_quality.py
+scripts/benchmark_optimization.py
+scripts/benchmark_compute.py
+scripts/verify_bounded_search.py
+scripts/verify_mcp_startup.py
+scripts/verify_mcp_reports.py

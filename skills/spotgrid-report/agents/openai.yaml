@@ -1,0 +1,10 @@
+interface:
+  display_name: "Spot Grid — отчёт по результату"
+  short_description: "Страница отчёта по выбранному бэктесту бота"
+  default_prompt: "Используй $spotgrid-report для создания проверенного отчёта по выбранному результату."
+dependencies:
+  tools:
+    - type: "mcp"
+      value: "spotgrid"
+      description: "Local Spot Grid research MCP server"
+      transport: "stdio"

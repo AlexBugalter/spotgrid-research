@@ -1,0 +1,10 @@
+interface:
+  display_name: "Spot Grid — исследования"
+  short_description: "Бэктесты, котировки и оптимизация через MCP"
+  default_prompt: "Используй $spotgrid-research для исследования сеточного бота на заданных котировках и датах."
+dependencies:
+  tools:
+    - type: "mcp"
+      value: "spotgrid"
+      description: "Local Spot Grid research MCP server"
+      transport: "stdio"
