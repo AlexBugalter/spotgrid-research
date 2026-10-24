@@ -1,6 +1,6 @@
 'use strict';
 const $=id=>document.getElementById(id);
-const state={profiles:[],profile:null,view:null,interval:'15m',tab:'history',page:0,vol:null,viewSeq:0,volSeq:0,preview:false,mode:'history',computed:null,resultId:null,chartRange:null,chartYRange:null};
+const state={profiles:[],profile:null,view:null,interval:'15m',tab:'history',page:0,vol:null,viewSeq:0,volSeq:0,preview:false,mode:'history',computed:null,resultId:null,chartRange:null,chartYRange:null,chartDetailTimer:null};
 const num=(v,d=2)=>v===null||v===undefined||!Number.isFinite(Number(v))?'—':Number(v).toLocaleString('ru-RU',{minimumFractionDigits:d,maximumFractionDigits:d});
 const utc=t=>new Date(t*1000).toISOString().slice(0,19).replace('T',' ');
 const iso=t=>new Date(t*1000).toISOString();
@@ -25,14 +25,15 @@ function setProfile(id){state.mode='history';state.computed=null;state.resultId=
 function metrics(){if(state.mode==='simulation'&&state.computed)return renderSimMetrics();const p=state.profile;const values=[['Инвестиции',p.investment,p.quote_asset,false],['Общий PnL',p.total_profit,p.quote_asset,true],['Прибыль сетки',p.grid_profit,p.quote_asset,true],['Плавающий PnL',p.floating_profit,p.quote_asset,true],['Капитал на снимке',p.approximate_equity,p.quote_asset,false]];$('metrics').innerHTML=values.map(([label,v,unit,col])=>`<div><div class="metric-label">${label}</div><div class="metric-value ${col&&v!==null?(Number(v)>=0?'positive':'negative'):''}">${v!==null?money(v):'—'}</div><div class="metric-sub">${v!==null?unit:'Нет данных'}</div></div>`).join('');$('snapshotLabel').textContent='Снимок: '+p.snapshot_date+' · не текущая котировка';}
 function referenceDetails(){const p=state.profile;const pairs=[['Режим',p.mode==='arithmetic'?'Арифметический':p.mode==='geometric'?'Геометрический':'Не подтверждён скриншотом'],['Ценовой диапазон',priceNum(p.lower)+' – '+priceNum(p.upper)+' '+p.quote_asset],['Количество сеток',p.intervals],['Начальные инвестиции',money(p.investment)+' '+p.quote_asset],['Начальная цена',p.initial_price?priceNum(p.initial_price)+' '+p.quote_asset:'Нет данных'],['Начальная покупка',p.initial_buy?num(p.initial_buy,8)+' '+p.base_asset:'Нет данных'],['Резерв на скриншоте',p.reserve_quote?money(p.reserve_quote)+' '+p.quote_asset+' + '+num(p.reserve_base,8):'Нет данных'],['Трейлинг-ап',p.trailing_up===null?'Не установлен':p.trailing_up?'Включён':'Выключен'],['Запуск',p.created_local],[p.custom?'Пара':'Номер стратегии',p.custom?pairLabel(p):p.id],['Комиссия',p.fee_status],['Продать базовый актив на стопе',p.sell_all_on_stop===null?'Не установлено':p.sell_all_on_stop?'Да':'Нет']];$('referenceDetails').innerHTML=pairs.map(([a,b])=>`<dl><dt>${esc(a)}</dt><dd>${esc(b)}</dd></dl>`).join('');$('identityNote').textContent=p.identity+'. Геометрия и условные переходы проверяются отдельно от рыночного исполнения и учёта активов.';}
 async function loadView(windowRange=null){
-state.chartRange=null;state.chartYRange=null;
+if(state.chartDetailTimer!==null){clearTimeout(state.chartDetailTimer);state.chartDetailTimer=null;}
+if(windowRange)state.chartRange=[iso(windowRange.start),iso(windowRange.end)];else{state.chartRange=null;state.chartYRange=null;}
 if(state.mode==='simulation'&&state.resultId)return loadComputed(state.resultId,false,windowRange);
 const seq=++state.viewSeq;error('');$('chartLoading').classList.remove('hidden');
 try{const data=await api('/api/view?'+params(windowRange));if(seq!==state.viewSeq||state.mode!=='history')return;
 state.view=data;state.page=0;state.vol=null;const last=data.candles.at(-1);
 $('marketPrice').textContent=last?priceNum(last.close):'—';$('priceDate').textContent=last?utc(last.t+last.seconds)+' UTC':'Котировки не загружены';
 $('quoteSource').textContent=data.source;$('equityNote').textContent=data.equity_note;
-$('coverageNote').textContent=data.empty||`${data.candles.length.toLocaleString('ru-RU')} свечей · ${data.aggregated?'Обзор '+displayPeriod(data.display_seconds)+'. Масштабирование использует отображённые точки; для большей детализации сузьте период.':'Исходный период '+displayPeriod(data.display_seconds)+'.'}`;
+$('coverageNote').textContent=data.empty||`${data.candles.length.toLocaleString('ru-RU')} свечей · ${data.aggregated?'Обзор '+displayPeriod(data.display_seconds)+', выбран интервал '+displayPeriod(data.requested_seconds)+'. При увеличении до диапазона не более 7 000 свечей загрузятся точные свечи выбранного интервала.':'Исходный период '+displayPeriod(data.display_seconds)+'.'}`;
 const has1s=data.catalog.some(c=>c.venue===state.profile.venue&&c.symbol===state.profile.symbol&&c.seconds===1);
 document.querySelector('[data-tf="1s"]').disabled=!has1s;document.querySelector('[data-tf="1s"]').title=has1s?'Секундные свечи':'Сначала импортируйте исходные свечи 1 секунда';
 drawPrice();renderOrders();renderCatalog(data.catalog);if(typeof seedPairPrices==='function')seedPairPrices(data.first_price);
@@ -69,6 +70,28 @@ if(end>bounds.end){end=bounds.end;start=end-width;}
 return [iso(start),iso(end)];
 }
 function rangesEqual(a,b){return !!a&&!!b&&Math.abs(plotTimestamp(a[0])-plotTimestamp(b[0]))<.5&&Math.abs(plotTimestamp(a[1])-plotTimestamp(b[1]))<.5;}
+function chartDetailWindow(range,view){
+if(!range||!view)return null;
+const requested=Number(view.requested_seconds),start=Number(view.start??view.window_start),end=Number(view.end??view.window_end);
+if(!Number.isFinite(requested)||requested<=0||!Number.isFinite(start)||!Number.isFinite(end)||end<=start)return null;
+const selectedSeconds=({'1s':1,'1m':60,'5m':300,'15m':900,'30m':1800,'1h':3600,'4h':14400,'1d':86400})[state.interval];
+if(requested!==selectedSeconds)return null;
+const left=Math.max(start,Math.floor(plotTimestamp(range[0]))),right=Math.min(end,Math.ceil(plotTimestamp(range[1])));
+if(right<=left||Math.ceil((right-left)/requested)>7000)return null;
+const loadedStart=Number(view.window_start??view.start),loadedEnd=Number(view.window_end??view.end);
+const loadedContains=left>=loadedStart&&right<=loadedEnd;
+if(!view.aggregated&&loadedContains)return null;
+return {start:left,end:right};
+}
+function scheduleChartDetail(range,view){
+if(state.chartDetailTimer!==null){clearTimeout(state.chartDetailTimer);state.chartDetailTimer=null;}
+const windowRange=chartDetailWindow(range,view);if(!windowRange)return;
+state.chartDetailTimer=setTimeout(()=>{
+state.chartDetailTimer=null;
+if(state.mode==='simulation'&&state.resultId&&typeof loadComputed==='function')loadComputed(state.resultId,false,windowRange);
+else if(state.mode==='history')loadView(windowRange);
+},180);
+}
 function chartRangeChanged(event){
 if(event['yaxis.autorange']===true)state.chartYRange=null;
 const y0=event['yaxis.range[0]']??event['yaxis.range']?.[0],y1=event['yaxis.range[1]']??event['yaxis.range']?.[1];
@@ -83,6 +106,7 @@ const price=$('priceChart'),peers=['equityChart','drawdownChart'].map($).filter(
 const current=price?._fullLayout?.xaxis?.range;
 if(current&&!rangesEqual(next,current))Plotly.relayout(price,{'xaxis.range':next});
 for(const node of peers){const visible=node._fullLayout?.xaxis?.range;if(!rangesEqual(next,visible))Plotly.relayout(node,{'xaxis.range':next});}
+scheduleChartDetail(next,view);
 }
 function bindPriceWheelZoom(node){
 if(node._spotGridWheelHandler)node.removeEventListener('wheel',node._spotGridWheelHandler);

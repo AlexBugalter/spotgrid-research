@@ -24,9 +24,13 @@ class ChartWindowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as folder:
             store = Store(Path(folder) / 'quotes.sqlite3')
             store.save('binance', 'BTCUSDT', sample_bars(), 'fixture', 'history-fixture')
-            query = {'strategy': ['test-btc-profile'], 'start': [str(START)],
+            profile = server.symbols.new_profile('binance', dict(
+                symbol='BTCUSDT', base_asset='BTC', quote_asset='USDT'))
+            query = {'strategy': [profile['id']], 'start': [str(START)],
                      'end': [str(END)], 'interval': ['1m']}
-            with patch.object(server, 'STORE', store):
+            with (patch.object(server, 'STORE', store),
+                  patch.object(server, 'PROFILES', [profile]),
+                  patch.object(server, 'ORDER_CACHE', {profile['id']: []})):
                 overview = server.view(query)
                 zoom = server.view(query | {
                     'window_start': [str(START + 2 * 86400)],

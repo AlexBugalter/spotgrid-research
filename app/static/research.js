@@ -220,7 +220,7 @@ function applyRunControls(result){
   document.querySelectorAll('[data-days]').forEach(b=>b.classList.remove('active'));
 }
 async function loadComputed(id,apply=true,windowRange=null){
-  if(apply){state.chartRange=null;state.chartYRange=null;}
+  if(apply){if(state.chartDetailTimer!==null){clearTimeout(state.chartDetailTimer);state.chartDetailTimer=null;}state.chartRange=null;state.chartYRange=null;}
   const sequence=++studyViewSequence;
   $('chartLoading').classList.remove('hidden');
   try{
@@ -245,7 +245,7 @@ async function loadComputed(id,apply=true,windowRange=null){
     $('quoteSource').textContent=result.manifest.venue.toUpperCase()+' Spot · симуляция';
     $('equityNote').textContent=result.chart.equity_note+' · '+result.warnings.join(' ');
     $('coverageNote').textContent=`Исследовано ${num(result.manifest.bars,0)} исходных свечей, шаг ${result.base_seconds} с. На графике ${num(result.chart.candles.length,0)} свечей.`+
-      (result.chart.aggregated?` Обзор ${displayPeriod(result.chart.display_seconds)}; масштабирование использует уже отображённые точки.`:'');
+      (result.chart.aggregated?` Обзор ${displayPeriod(result.chart.display_seconds)}, выбран интервал ${displayPeriod(result.chart.requested_seconds)}. При увеличении до диапазона не более 7 000 свечей загрузятся точные свечи выбранного интервала.`:'');
     $('calculatedQuantity').textContent='Покупка в модели: '+num(result.metrics.quantity_per_buy,8)+' '+result.config.base_asset;
     $('appStatus').textContent='Расчёт сохранён · '+id.slice(0,8);
   }catch(e){error(e.message);}
