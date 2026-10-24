@@ -5,6 +5,12 @@ const vm = require('node:vm');
 const test = require('node:test');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'app', 'static', 'app.js'), 'utf8');
+const html = fs.readFileSync(path.join(__dirname, '..', 'app', 'static', 'index.html'), 'utf8');
+
+test('chart script changes are cache-busted in the served page', () => {
+  assert.match(html, /src="\/app\.js\?v=8"/);
+  assert.match(html, /src="\/research\.js\?v=7"/);
+});
 
 function setup(view) {
   const requests = [];
