@@ -1,6 +1,7 @@
 'use strict';
 let activeStudy=null,studyTimer=null,optimizationResult=null,optimizationPage=0;
 let optimizationDirection=-1,researchSignature=null,studyViewSequence=0,optimizationRenderSequence=0;
+let appliedTestPeriod=null;
 const OPTIONAL_PRICE_AXES=[
   ['trigger_price','Trigger','optimizeTrigger','optTriggerFields','optTriggerIncludeDisabled'],
   ['take_profit','TakeProfit','optimizeTakeProfit','optTakeProfitFields','optTakeProfitIncludeDisabled'],
@@ -13,7 +14,8 @@ function getForm(){
     slippage_bps:Number($('marketSlippage').value),reserve_pct:Number($('quoteReserve').value),
     base_reserve_orders:Number($('baseReserve').value),path:$('executionPath').value,end_mode:$('finishMode').value};
 }
-function signature(){try{return JSON.stringify({settings:getForm(),start:$('start').value,end:$('end').value});}catch{return '!invalid';}}
+function signature(){try{return JSON.stringify({settings:getForm(),start:$('testStart').value,end:$('testEnd').value});}catch{return '!invalid';}}
+function commitTestPeriod(){const start=$('testStart').value,end=$('testEnd').value;if(!start||!end||end<=start){$('testPeriodError').textContent='Укажите корректный диапазон: дата начала должна быть раньше даты окончания.';return false;}appliedTestPeriod={start,end};$('testPeriodError').textContent='';markResearchStale();return true;}
 function setModeButtons(){
   $('historyMode').classList.toggle('active',state.mode==='history');
   $('calculationDetails').classList.toggle('hidden',state.mode!=='simulation');
@@ -109,8 +111,9 @@ function researchPayload(){
   if(!Number.isFinite(settings.fee_pct+settings.taker_fee_pct+settings.slippage_bps))throw Error('Проверьте комиссии и проскальзывание.');
   if($('triggerEnabled').checked&&!(Number(settings.trigger_price)>0)&&!$('optimizeTrigger').checked)throw Error('Укажите положительную цену активации.');
   if($('tpsl').checked&&!settings.take_profit&&!settings.stop_loss&&!$('optimizeTakeProfit').checked&&!$('optimizeStopLoss').checked)throw Error('Укажите Take Profit или Stop Loss.');
-  if(!$('start').value||!$('end').value||$('end').value<=$('start').value)throw Error('Укажите начало и конец периода исследования.');
-  return {settings,start:$('start').value,end:$('end').value};
+  if(!$('testStart').value||!$('testEnd').value||$('testEnd').value<=$('testStart').value)throw Error('Укажите начало и конец периода тестирования.');
+  if(!appliedTestPeriod||appliedTestPeriod.start!==$('testStart').value||appliedTestPeriod.end!==$('testEnd').value)throw Error('Нажмите «Применить», чтобы установить период тестирования.');
+  return {settings,start:appliedTestPeriod.start,end:appliedTestPeriod.end};
 }
 function restoreOptionalRanges(searchRanges={}){
   for(const [key,prefix,enabled,fields,disabled] of OPTIONAL_PRICE_AXES){
@@ -142,7 +145,7 @@ function busyStudy(id){
 }
 async function startStudy(kind,payload){
   try{
-    $('formError').textContent='';error('');
+    $('formError').textContent='';error('');tab('optimization');
     const data=await api('/api/research/'+(kind==='optimization'?'optimize':'simulate'),payload||researchPayload());
     busyStudy(data.id);$('studyStatus').textContent=data.message;pollStudy();refreshStudies();
   }catch(e){$('formError').textContent=e.message;error(e.message);}
@@ -216,8 +219,8 @@ function applyRunControls(result){
   $('trailing').checked=false;$('triggerEnabled').checked=c.trigger_price!==null;$('triggerPrice').value=c.trigger_price||'';
   $('tpsl').checked=c.take_profit!==null||c.stop_loss!==null;$('takeProfit').value=c.take_profit||'';$('stopLoss').value=c.stop_loss||'';
   $('sellOnStop').checked=c.sell_all_on_stop;toggleConditions();formHints();
-  $('start').value=iso(result.start).slice(0,10);$('end').value=iso(result.end).slice(0,10);
-  document.querySelectorAll('[data-days]').forEach(b=>b.classList.remove('active'));
+  $('testStart').value=iso(result.start).slice(0,10);$('testEnd').value=iso(result.end).slice(0,10);
+  appliedTestPeriod={start:$('testStart').value,end:$('testEnd').value};$('testPeriodError').textContent='';
 }
 async function loadComputed(id,apply=true,windowRange=null){
   if(apply){if(state.chartDetailTimer!==null){clearTimeout(state.chartDetailTimer);state.chartDetailTimer=null;}state.chartRange=null;state.chartYRange=null;}
@@ -333,12 +336,21 @@ async function createReportFor(sourceId,rowId=null){
   }catch(e){error(e.message);}
 }
 function initResearch(){
+  if(!$('testStart').value)$('testStart').value=$('start').value;
+  if(!$('testEnd').value)$('testEnd').value=$('end').value;
+  commitTestPeriod();
+  const controls=$('optimizationResearchControls');
+  controls.append($('savedResearch').closest('.saved-research-label'));
+  controls.append($('researchState'));
+  controls.append($('researchProgress'));
   const reportButton=document.createElement('button');reportButton.id='createReport';reportButton.className='small-button';reportButton.textContent='Отчёт по расчёту';
-  $('researchState').before(reportButton);
-  const ready=document.createElement('div');ready.id='reportReady';ready.className='notice hidden';$('researchProgress').after(ready);
+  controls.append(reportButton);
+  const ready=document.createElement('div');ready.id='reportReady';ready.className='notice hidden';controls.append(ready);
   const reportBest=document.createElement('button');reportBest.id='reportBest';reportBest.className='small-button';reportBest.textContent='Отчёт лидера';reportBest.disabled=true;$('openBest').after(reportBest);
   reportButton.onclick=()=>{if(state.resultId&&state.mode==='simulation')createReportFor(state.resultId);else if(optimizationResult?.best_id)createReportFor(optimizationResult.id,optimizationResult.best_id);else toast('Сначала выберите сохранённый бэктест или вариант оптимизации.');};
   reportBest.onclick=()=>{if(optimizationResult?.best_id)createReportFor(optimizationResult.id,optimizationResult.best_id);};
+  $('applyTestPeriod').onclick=commitTestPeriod;
+  ['testStart','testEnd'].forEach(id=>$(id).addEventListener('input',()=>{$('testPeriodError').textContent='';markResearchStale();}));
   $('calculate').onclick=()=>startStudy('simulation');
   $('startOptimization').onclick=()=>{
     try{

@@ -8,8 +8,8 @@ const source = fs.readFileSync(path.join(__dirname, '..', 'app', 'static', 'app.
 const html = fs.readFileSync(path.join(__dirname, '..', 'app', 'static', 'index.html'), 'utf8');
 
 test('chart script changes are cache-busted in the served page', () => {
-  assert.match(html, /src="\/app\.js\?v=8"/);
-  assert.match(html, /src="\/research\.js\?v=7"/);
+  assert.match(html, /src="\/app\.js\?v=10"/);
+  assert.match(html, /src="\/research\.js\?v=8"/);
 });
 
 function setup(view) {
@@ -86,4 +86,11 @@ test('panning outside an exact detail window requests the newly visible interval
   context.chartRangeChanged(rangeEvent(left, right));
 
   assert.equal(JSON.stringify(context.chartRequests), JSON.stringify([{start: left, end: right}]));
+});
+
+test('candlestick hover popup is hidden while hover events remain available for the OHLC readout', () => {
+  const candleStart = source.indexOf("type:'candlestick',");
+  const candleTrace = source.slice(candleStart, source.indexOf("name:'Цена'", candleStart));
+  assert.ok(candleStart >= 0, 'candlestick trace should exist');
+  assert.match(candleTrace, /hoverinfo:'none'/);
 });
