@@ -63,21 +63,24 @@ python -m app.server --port 8766
 </details>
 
 <details>
+<summary>Волатильность</summary>
+<img src="docs/screenshots/05-volatility.png" alt="Ритм волатильности, дневная реализованная волатильность, тепловая карта по дням недели и часам, сезонный профиль" width="100%">
+</details>
+
+<details>
 <summary>Импорт и загрузка истории котировок</summary>
-<img src="docs/screenshots/05-quote-history-import.png" alt="Загрузка котировок с биржи, подкачка свежей истории и импорт CSV или ZIP" width="100%">
+<img src="docs/screenshots/06-quote-history-import.png" alt="Загрузка котировок с биржи, подкачка свежей истории и импорт CSV или ZIP" width="100%">
 </details>
 
 <details>
 <summary>Вычислительные агенты</summary>
-<img src="docs/screenshots/06-compute-agents.png" alt="Локальные процессы и настройка вычислительных агентов в локальной сети" width="100%">
+<img src="docs/screenshots/07-compute-agents.png" alt="Локальные процессы и настройка вычислительных агентов в локальной сети" width="100%">
 </details>
 
 <details>
 <summary>Управление данными</summary>
-<img src="docs/screenshots/07-data-management.png" alt="Удаление сохранённых расчётов и отчётов" width="100%">
+<img src="docs/screenshots/08-data-management.png" alt="Удаление сохранённых расчётов и отчётов" width="100%">
 </details>
-
-Скриншот вкладки «Волатильность» не приложен; добавим его в галерею, когда он будет доступен.
 
 ## Как провести исследование
 
