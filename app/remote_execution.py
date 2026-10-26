@@ -12,6 +12,7 @@ import uuid
 
 from .compute_registry import endpoint
 from .compute_agent import PROTOCOL, engine_fingerprint, MAX_JSON, MAX_TASKS
+from .worker_monitor import remote_workers,remote_hardware
 
 
 class RemoteError(RuntimeError):
@@ -162,8 +163,9 @@ class RemotePool:
         with open(snapshot_path, 'rb') as stream:
             self.digest = hashlib.file_digest(stream, 'sha256').hexdigest()
         self.engine = engine_fingerprint()
-        self._stats = dict(capacity=self.capacity, worker_pids=[], submitted=0,
-                           completed=0, uploaded_bytes=0)
+        self._stats = dict(mode='remote',state='preparing',capacity=self.capacity,worker_pids=[],workers=[],
+                           submitted=0,completed=0,uploaded_bytes=0,hardware={})
+        self._workers_at=None;self._contact_at=None
         self._active = None
         self._closed = False
         self._ready = False
@@ -178,15 +180,17 @@ class RemotePool:
             if budget <= 0 or cancel():
                 raise RemoteError('Preparation cancelled or time budget expired')
             return budget
-        status = self.client.request('GET', '/v1/status', timeout=min(2, remaining()))
+        status = self._request('GET', '/v1/status', timeout=min(2, remaining()))
         if status.get('protocol') != PROTOCOL or status.get('engine') != self.engine:
             raise RemoteError('Protocol or engine fingerprint mismatch')
         self.capacity = min(self.capacity, int(status['capacity']))
         self._stats['capacity'] = self.capacity
-        cached = self.client.request('GET', '/v1/snapshots/'+self.digest, timeout=min(2, remaining()))
+        self._stats['hardware']=remote_hardware(status.get('hardware',{}))
+        cached = self._request('GET', '/v1/snapshots/'+self.digest, timeout=min(2, remaining()))
         if cached.get('snapshot') != self.digest:
             raise RemoteError('Snapshot identity mismatch')
         if not cached.get('present'):
+            self._stats['state']='uploading'
             self.client.upload(self.snapshot_path, self.digest, timeout=min(300, remaining()), cancel=cancel)
             self._stats['uploaded_bytes'] += Path(self.snapshot_path).stat().st_size
         self._ready = True
@@ -208,8 +212,19 @@ class RemotePool:
         self._closed = True
 
     def stats(self):
-        return dict(self._stats, sent_bytes=self.client.sent_bytes,
-                    received_bytes=self.client.received_bytes)
+        elapsed=max(0.,time.monotonic()-self._workers_at) if self._workers_at is not None else 0.
+        workers=[{**w,'age_seconds':w['age_seconds']+elapsed if w.get('age_seconds') is not None else None}
+                 for w in self._stats['workers']]
+        return dict(self._stats,workers=workers,sent_bytes=self.client.sent_bytes,
+                    received_bytes=self.client.received_bytes,
+                    contact_age_seconds=max(0.,time.monotonic()-self._contact_at) if self._contact_at else None)
+
+    def _request(self,*args,**kwargs):
+        started=time.monotonic()
+        reply=self.client.request(*args,**kwargs)
+        self._contact_at=time.monotonic()
+        self._stats['latency_ms']=(self._contact_at-started)*1000
+        return reply
 
     def _validate_reply(self, reply, attempt, tasks):
         if reply.get('attempt') != attempt or reply.get('snapshot') != self.digest or reply.get('engine') != self.engine or reply.get('protocol') != PROTOCOL:
@@ -252,6 +267,12 @@ class RemotePool:
             return max(.05, deadline-time.monotonic())
         def receive(reply):
             rows = self._validate_reply(reply, attempt, tasks)
+            stats=reply.get('stats',{})
+            if not isinstance(stats,dict):raise RemoteError('Invalid worker statistics')
+            try:workers=remote_workers(stats.get('workers',[]))
+            except ValueError as exc:raise RemoteError('Invalid worker statistics') from exc
+            self._stats['workers']=workers;self._workers_at=time.monotonic()
+            self._stats['state']='idle' if reply['status']=='completed' else reply['status']
             for row in rows:
                 previous = accepted.get(row['id'])
                 if previous is not None and previous != row:
@@ -261,7 +282,10 @@ class RemotePool:
                     self._stats['completed'] += 1
                     if on_result is not None:
                         on_result(row)
-            self._stats['worker_pids'] = reply.get('stats', {}).get('worker_pids', [])
+            pids=stats.get('worker_pids',[])
+            if not isinstance(pids,list) or any(type(pid) is not int or pid<=0 for pid in pids):
+                raise RemoteError('Invalid worker process identities')
+            self._stats['worker_pids'] = list(pids)
         def ordered():
             return [accepted[t['id']] for t in tasks if t['id'] in accepted]
         try:
@@ -272,7 +296,7 @@ class RemotePool:
                            tasks=tasks, settings=self.settings, slots=self.capacity, seconds=min(3600, remaining()))
             self._active = attempt
             self._stats['submitted'] += len(tasks)
-            reply = self.client.request('POST', '/v1/attempts/'+attempt, payload, timeout=min(2, remaining()))
+            reply = self._request('POST', '/v1/attempts/'+attempt, payload, timeout=min(2, remaining()))
             while True:
                 receive(reply)
                 if reply['status'] not in ('queued', 'running'):
@@ -285,19 +309,20 @@ class RemotePool:
                     # Acknowledge completions already durable at cancellation; late
                     # replies never flow into a subsequent unique attempt.
                     try:
-                        reply = self.client.request('POST', '/v1/attempts/'+attempt+'/cancel', {}, timeout=.5)
+                        reply = self._request('POST', '/v1/attempts/'+attempt+'/cancel', {}, timeout=.5)
                         receive(reply)
                         grace = time.monotonic()+1.5
                         while reply['status'] in ('queued','running') and time.monotonic() < grace:
                             time.sleep(.025)
-                            reply = self.client.request('GET', '/v1/attempts/'+attempt, timeout=.5)
+                            reply = self._request('GET', '/v1/attempts/'+attempt, timeout=.5)
                             receive(reply)
                     except RemoteError:
                         pass
                     return ordered()
                 time.sleep(min(.05, remaining()))
-                reply = self.client.request('GET', '/v1/attempts/'+attempt, timeout=min(2, remaining()))
+                reply = self._request('GET', '/v1/attempts/'+attempt, timeout=min(2, remaining()))
         except BaseException as exc:
+            self._stats['state']='cancelled' if cancel() else 'offline'
             if self._active:
                 try:
                     self.client.request('POST', '/v1/attempts/'+attempt+'/cancel', {}, timeout=.5)

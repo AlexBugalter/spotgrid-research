@@ -21,6 +21,7 @@ class Research:
         self.store=store;self.root=root or market.DATA/'research'
         self.root.mkdir(parents=True,exist_ok=True)
         self.lock=threading.RLock();self.jobs={};self.cancel_flags={}
+        self._execution_live={};self._execution_last=None
         identity_path=self.root/'engine-identities.json'
         self.engine_identities=json.loads(identity_path.read_text(encoding='utf-8')) if identity_path.is_file() else {}
         for path in self.root.glob('*.meta.json'):
@@ -69,6 +70,32 @@ class Research:
     def listing(self):
         with self.lock:
             return sorted([dict(x) for x in self.jobs.values()],key=lambda j:j['created_at'],reverse=True)[:100]
+
+    def attach_execution(self,jid,provider):
+        with self.lock:self._execution_live[jid]=provider
+
+    def execution_snapshot(self):
+        with self.lock:
+            if self._execution_live:
+                jid,provider=next(reversed(self._execution_live.items()))
+                saved=None
+            elif self._execution_last:
+                jid,saved=self._execution_last;provider=None
+            else:return None
+            job=dict(self.jobs.get(jid,{}))
+        if not job:return None
+        execution=provider() if provider is not None else saved
+        return dict(job_id=jid,job_status=job.get('status'),symbol=job.get('symbol'),
+                    created_at=job.get('created_at'),sampled_at=time.time(),
+                    execution=json.loads(json.dumps(execution,allow_nan=False)))
+
+    def freeze_execution(self,jid):
+        with self.lock:provider=self._execution_live.get(jid)
+        if provider is None:return
+        snapshot=json.loads(json.dumps(provider(),allow_nan=False))
+        with self.lock:
+            self._execution_live.pop(jid,None)
+            self._execution_last=(jid,snapshot)
 
     def get(self,jid):
         self.path(jid)
@@ -238,7 +265,8 @@ class Research:
                     self.write(self.path(jid,'.checkpoint.json'),saved)
                 result=experiments.optimize(bars,settings,payload['ranges'],payload.get('rank_by','total_pnl'),
                                             payload.get('holdout_pct',0),progress,flag.is_set,options,prior,status,
-                                            prior_state=prior_state,checkpoint=checkpoint)
+                                            prior_state=prior_state,checkpoint=checkpoint,
+                                            execution_monitor=lambda provider:self.attach_execution(jid,provider))
                 if resume_from:result['resume_from']=resume_from
                 result['continuation_key']=self.continuation_key(manifest,settings,payload['ranges'],
                     payload.get('rank_by','total_pnl'),payload.get('holdout_pct',0),options)
@@ -264,6 +292,8 @@ class Research:
             traceback.print_exc()
             if self.restore_checkpoint(jid,'Ошибка исполнителя; завершённые оценки сохранены: '+str(exc)):return
             self.update(jid,status='error',message='Ошибка расчёта: '+str(exc))
+        finally:
+            self.freeze_execution(jid)
 
     def result(self,jid):
         job=self.get(jid)

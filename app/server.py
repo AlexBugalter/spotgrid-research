@@ -178,10 +178,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200,dict(profiles=PROFILES,catalog=STORE.catalog(),version='0.4',workspace=str(market.ROOT),
                                    capabilities={'reports':True,'agent_api':True,'parallel_compute':True},snapshot='2026-10-20 / 21'))
             elif parsed.path=='/api/compute/agents':
+                from .worker_monitor import hardware_info
                 active=next((j for j in RESEARCH.listing() if j['status']=='running' and j['kind']=='optimization'),None)
                 self.send(200,dict(local=dict(logical_processors=os.cpu_count() or 1,
-                    recommended_workers=min(8,max(1,(os.cpu_count() or 2)-2))),
-                    nodes=COMPUTE_REGISTRY.list(),active=active))
+                    recommended_workers=min(8,max(1,(os.cpu_count() or 2)-2)),hardware=hardware_info()),
+                    nodes=COMPUTE_REGISTRY.list(),active=active,monitor=RESEARCH.execution_snapshot()))
             elif parsed.path=='/api/reports':
                 rid=query.get('id',[None])[0]
                 if rid:

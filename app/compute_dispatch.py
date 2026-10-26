@@ -16,7 +16,7 @@ class RegisteredBackend:
             raise RuntimeError('Сетевой узел приостановлен или удалён')
         return self.backend.evaluate(*args,**kwargs)
     def stats(self):
-        return {**self.backend.stats(),'name':self.node['name'],'id':self.node['id'],'url':self.node['url']}
+        return {**self.backend.stats(),'mode':'remote','name':self.node['name'],'id':self.node['id'],'url':self.node['url']}
 
 
 class MixedPool:
@@ -34,6 +34,8 @@ class MixedPool:
 
     def stats(self):
         nodes=[b.stats() for b in self.backends]
+        for i,node in enumerate(nodes):
+            if i in self.failed:node['state']='offline'
         return dict(mode='distributed',capacity=self.capacity,failed_backends=len(self.failed),
                     worker_pids=sorted({pid for n in nodes for pid in n.get('worker_pids',[])}),nodes=nodes)
 

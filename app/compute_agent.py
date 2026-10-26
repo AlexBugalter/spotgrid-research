@@ -64,6 +64,7 @@ class AgentService:
         self.closed = False
         self._pool = None
         self._pool_key = None
+        self._live_attempt=None
         for folder in ('snapshots', 'attempts'):
             (self.root/folder).mkdir(parents=True, exist_ok=True)
         for path in (self.root/'attempts').glob('*.json'):
@@ -130,16 +131,15 @@ class AgentService:
                 temporary.unlink(missing_ok=True)
 
     def status(self):
+        from .worker_monitor import hardware_info
         with self.lock:
             active = self.attempts.get(self.active, {})
-            stats = active.get('stats', {})
-            pids = stats.get('worker_pids', [])
+            stats = self._pool.stats() if self._pool is not None else active.get('stats', {})
             return dict(protocol=PROTOCOL, engine=self.engine, capacity=self.capacity,
+                        hardware=hardware_info(),
                         active_attempt=self.active,
                         completed=sum(a.get('completed_count',len(a['rows'])) for a in self.attempts.values()),
-                        workers=[dict(slot=i+1, status='working' if self.active else 'idle',
-                                      pid=pids[i] if i < len(pids) else None)
-                                 for i in range(self.capacity)])
+                        workers=stats.get('workers',[]))
 
     def _persist(self, record):
         atomic_json(self.root/'attempts'/(record['attempt']+'.json'), record)
@@ -224,6 +224,7 @@ class AgentService:
                 self._pool=LocalPool(path,payload['settings'],key[2])
                 self._pool_key=key
             pool=self._pool
+            self._live_attempt=attempt
             def receive(row):
                 with self.lock:
                     record['rows'].append(row)
@@ -247,6 +248,7 @@ class AgentService:
                 record['status'] = terminal
                 self._persist(record)
                 self.active = None
+                self._live_attempt=None
                 self.events.pop(attempt,None)
                 self.threads.pop(attempt,None)
 
@@ -255,7 +257,10 @@ class AgentService:
             if attempt not in self.attempts:
                 raise ProtocolError('Unknown attempt', 404)
             # JSON roundtrip returns an independent snapshot while worker appends.
-            return json.loads(json.dumps(self._reply(self.attempts[attempt]), allow_nan=False))
+            reply=self._reply(self.attempts[attempt])
+            if self._pool is not None and self._live_attempt==attempt:
+                reply={**reply,'stats':self._pool.stats()}
+            return json.loads(json.dumps(reply, allow_nan=False))
 
     def cancel(self, attempt):
         with self.lock:

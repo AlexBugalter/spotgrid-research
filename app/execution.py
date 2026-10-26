@@ -14,11 +14,14 @@ import multiprocessing
 import operator
 import os
 from pathlib import Path
+import queue
 import struct
 import tempfile
+import threading
 import time
 
 from .simulation import Cancelled, simulate
+from .worker_monitor import WorkerLedger, WorkerReporter
 
 
 _MAGIC = b'SGBARS01'
@@ -128,13 +131,16 @@ class MappedBars(Sequence):
 _worker_bars = None
 _worker_settings = None
 _worker_cancel = None
+_worker_reporter = None
 
 
-def _initialize_worker(path, settings, cancel):
-    global _worker_bars, _worker_settings, _worker_cancel
+def _initialize_worker(path, settings, cancel, telemetry=None):
+    global _worker_bars, _worker_settings, _worker_cancel, _worker_reporter
     _worker_bars = MappedBars(path)
     _worker_settings = settings
     _worker_cancel = cancel
+    _worker_reporter=WorkerReporter(telemetry)
+    _worker_reporter.emit('ready')
     # multiprocessing finalizers run even though workers do not run atexit.
     from multiprocessing.util import Finalize
     Finalize(_worker_bars, _worker_bars.close, exitpriority=10)
@@ -144,16 +150,23 @@ def _evaluate_worker(task):
     parameters = task['parameters']
     if _worker_cancel.is_set():
         return None, os.getpid()
+    _worker_reporter.start(task['id'],len(_worker_bars))
     try:
         result = simulate(_worker_bars, {**_worker_settings, **parameters},
-                          details=False, cancel=_worker_cancel.is_set)
+                          details=False, cancel=_worker_cancel.is_set,progress=_worker_reporter.progress)
         row = dict(task, valid=True, metrics=result['metrics'], error=None)
     except Cancelled:
+        _worker_reporter.emit('cancelled')
         row = None
     except SnapshotError:
+        _worker_reporter.emit('error')
         raise
     except ValueError as exc:
         row = dict(task, valid=False, metrics=None, error=str(exc))
+    except BaseException:
+        _worker_reporter.emit('error')
+        raise
+    if row is not None:_worker_reporter.emit('done')
     return row, os.getpid()
 
 
@@ -180,6 +193,9 @@ class LocalPool:
         self._evaluating = False
         self._pids = set()
         self._submitted = self._completed = self._cancelled = 0
+        self._telemetry=None
+        self._ledger=WorkerLedger()
+        self._telemetry_lock=threading.RLock()
 
     def _start(self):
         if self._closed:
@@ -190,9 +206,12 @@ class LocalPool:
             with MappedBars(self.snapshot_path):
                 pass
             self._cancel = self._context.Event()
+            with self._telemetry_lock:
+                self._ledger.new_generation()
+                self._telemetry=self._context.Queue(maxsize=self.capacity*32)
             self._executor = ProcessPoolExecutor(max_workers=self.capacity,
                 mp_context=self._context, initializer=_initialize_worker,
-                initargs=(self.snapshot_path, self.settings, self._cancel))
+                initargs=(self.snapshot_path, self.settings, self._cancel,self._telemetry))
 
     def __enter__(self):
         self._start()
@@ -202,11 +221,21 @@ class LocalPool:
         self.close()
 
     def stats(self):
-        return dict(capacity=self.capacity, worker_pids=sorted(self._pids),
+        self._drain_telemetry()
+        return dict(mode='local',capacity=self.capacity, worker_pids=sorted(self._pids.copy()),workers=self._ledger.snapshot(),
                     submitted=self._submitted, completed=self._completed,
                     cancelled=self._cancelled)
 
-    def _shutdown(self):
+    def _drain_telemetry(self):
+        with self._telemetry_lock:
+            channel=self._telemetry
+            if channel is None:return
+            while True:
+                try:event=channel.get_nowait()
+                except (queue.Empty,ValueError,EOFError,OSError):break
+                self._ledger.observe(event)
+
+    def _shutdown(self,state='cancelled'):
         """Bound shutdown even if a simulator call cannot cooperate promptly."""
         executor, self._executor = self._executor, None
         if executor is None:
@@ -218,8 +247,9 @@ class LocalPool:
         manager = getattr(executor, '_executor_manager_thread', None)
         executor.shutdown(wait=False, cancel_futures=True)
         deadline = time.perf_counter() + 0.5
-        for process in processes:
-            process.join(max(0, deadline-time.perf_counter()))
+        while time.perf_counter()<deadline and any(p.is_alive() for p in processes):
+            self._drain_telemetry()
+            for process in processes:process.join(min(.01,max(0,deadline-time.perf_counter())))
         forced = False
         for process in processes:
             if process.is_alive():
@@ -245,6 +275,13 @@ class LocalPool:
             manager.join(timeout=.5)
             if manager.is_alive():
                 raise RuntimeError('Local worker shutdown result collection did not finish')
+        with self._telemetry_lock:
+            self._drain_telemetry()
+            self._ledger.interrupt(state,close=True)
+            if self._telemetry is not None:
+                self._telemetry.cancel_join_thread()
+                self._telemetry.close()
+                self._telemetry=None
         return forced
 
     def close(self):
@@ -271,6 +308,7 @@ class LocalPool:
         interrupted = False
 
         def collect(done, forced=False):
+            self._drain_telemetry()
             for future in sorted(done, key=lambda f:pending[f]):
                 index = pending.pop(future)
                 if future.cancelled():
@@ -333,7 +371,42 @@ class LocalPool:
                 self._cancelled += len(pending)
             return [completed[index] for index in sorted(completed)]
         except BaseException:
-            self._shutdown()
+            self._shutdown(state='error')
             raise
         finally:
+            self._drain_telemetry()
             self._evaluating = False
+
+
+class InlinePool:
+    """Observe the serial evaluator without moving it to another process."""
+    capacity=1
+    def __init__(self,bars,settings,evaluator=simulate):
+        self.bars=bars;self.settings=settings;self.evaluator=evaluator;self.ledger=WorkerLedger()
+        self.reporter=WorkerReporter(self.ledger.observe,cpu_clock=time.thread_time)
+        self.submitted=self.completed=self.cancelled=0
+    def __enter__(self):return self
+    def __exit__(self,kind,*_):
+        self.ledger.interrupt('error' if kind is not None and not issubclass(kind,Cancelled) else 'cancelled',close=True)
+    def stats(self):
+        return dict(mode='serial',capacity=1,worker_pids=[os.getpid()],workers=self.ledger.snapshot(),
+                    submitted=self.submitted,completed=self.completed,cancelled=self.cancelled)
+    def evaluate(self,tasks,cancel=lambda:False,remaining_seconds=120,on_result=None):
+        if not math.isfinite(remaining_seconds):raise ValueError('Remaining time must be finite')
+        deadline=time.monotonic()+remaining_seconds;rows=[]
+        stopped=lambda:cancel() or time.monotonic()>=deadline
+        for task in tasks:
+            if stopped():break
+            self.submitted+=1;self.reporter.start(task['id'],len(self.bars))
+            try:
+                result=self.evaluator(self.bars,{**self.settings,**task['parameters']},details=False,
+                                cancel=stopped,progress=self.reporter.progress)
+                row=dict(task,valid=True,metrics=result['metrics'],error=None)
+            except Cancelled:
+                self.cancelled+=1;self.reporter.emit('cancelled');break
+            except ValueError as exc:row=dict(task,valid=False,metrics=None,error=str(exc))
+            except BaseException:
+                self.reporter.emit('error');raise
+            self.completed+=1;self.reporter.emit('done');rows.append(row)
+            if on_result:on_result(row)
+        return rows

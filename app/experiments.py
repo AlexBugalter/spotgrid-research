@@ -95,7 +95,7 @@ def parameter_grid(ranges):
 
 
 def optimize(bars,settings,ranges,rank_by='total_pnl',holdout_pct=0,progress=lambda done,total:None,cancel=lambda:False,
-             options=None,prior_rows=None,status=lambda info:None,prior_state=None,checkpoint=None):
+             options=None,prior_rows=None,status=lambda info:None,prior_state=None,checkpoint=None,execution_monitor=None):
     if rank_by not in SORTS:
         raise ValueError('Неизвестный критерий оптимизации')
     from . import search
@@ -143,6 +143,10 @@ def optimize(bars,settings,ranges,rank_by='total_pnl',holdout_pct=0,progress=lam
                 else:
                     from .compute_dispatch import MixedPool
                     backend=resources.enter_context(MixedPool(backends))
+            if backend is None and execution_monitor is not None:
+                from .execution import InlinePool
+                backend=resources.enter_context(InlinePool(train,settings,evaluator=simulate))
+            if execution_monitor is not None:execution_monitor(backend.stats)
             rows,search_info=search.evaluate(space,lambda p,stop:simulate(train,{**settings,**p},details=False,cancel=stop),
                                             rank_by,SORTS[rank_by],controls,progress,cancel,prior_rows,status,
                                             batch_run=backend.evaluate if backend else None,prior_state=prior_state,checkpoint=save)
