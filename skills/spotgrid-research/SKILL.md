@@ -1,6 +1,6 @@
 ---
 name: spotgrid-research
-description: "Manage the local Spot Grid Binance/Bybit research app through its MCP tools: quote history, backtests, full/adaptive/genetic searches, volatility, and saved candidate selection. Use for this application; it does not execute live trades."
+description: "Use when managing the local Spot Grid Binance/Bybit research app through MCP: quote history, backtests, sequential chart zones, optimization, volatility, and saved results."
 ---
 
 Use the `spotgrid` MCP tools, whose names begin with `spotgrid_`. Read [workflow.md](references/workflow.md) for schemas, defaults and non-obvious model limitations.
@@ -12,6 +12,8 @@ The UI service must run independently. With authorized host terminal access, lau
 Honor the user's venue, pair, dates, capital and fees. Discover explicit base/quote and filters with `spotgrid_search_pairs`; add the exact instrument if needed. Starting capital is in quote currency, including pairs such as ETHBTC. Query local coverage before downloading missing public history. Import quote CSV copied into the project, not private bot order exports as price candles.
 
 Use UTC start-inclusive/end-exclusive dates. All evaluations use the full requested training segment and original minute/second candles. Display timeframes are not execution timeframes. Missing coverage is an error, not permission to interpolate or silently shorten the test.
+
+For user-defined chart rectangles, call `spotgrid_run_zones` with 1–24 nonoverlapping zones. Each zone specifies UTC start/end, lower/upper prices and intervals. One job evaluates both transition policies: sell base to quote before the next zone, and carry base plus quote with a market rebalance only if needed. Poll the job ID, then read both policies with `spotgrid_get_result` and optionally create a standalone report with `spotgrid_create_report`. Explain that transition costs are included in total fees and PnL, and that tiny untradeable base residuals are carried separately.
 
 Use an explicit budget for optimization. Preserve the requested method: `full`, `adaptive` or `genetic`. Poll the returned job ID rather than resubmitting. One calculation/report runs at a time; do not cancel another task without user authorization. Stopping an optimization saves completed candidates. Resume only unchanged saved inputs through the dedicated tool; a code/data mismatch requires a new search.
 

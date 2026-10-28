@@ -93,6 +93,11 @@ def folder(research,rid):
 
 def request(research,data):
     source=research.result(data['source_id'])
+    if source['kind']=='zones':
+        title=str(data.get('title') or 'Отчёт по цепочке торговых зон').strip()
+        if not title or len(title)>160:raise ValueError('Название отчёта: от 1 до 160 символов')
+        return dict(source_id=source['id'],source_sha256=digest(source),title=title,
+                    settings=source['settings'],start=source['start'],end=source['end'],zone_report=True)
     if source['kind'] not in ('simulation','optimization'):raise ValueError('Для отчёта нужен бэктест или вариант оптимизации')
     interval=data.get('interval','15m')
     if interval not in INTERVALS:raise ValueError('Неизвестный период графика отчёта')
@@ -112,6 +117,9 @@ def request(research,data):
 def create(research,rid,payload,cancel=lambda:False,progress=lambda message:None):
     source=research.result(payload['source_id'])
     if digest(source)!=payload['source_sha256']:raise ValueError('Сохранённый результат изменился перед созданием отчёта')
+    if source['kind']=='zones':
+        from . import zone_reporting
+        return zone_reporting.create(research,rid,payload,source,cancel,progress)
     selected=None;matched=None
     if source['kind']=='optimization':
         progress('Повтор выбранного варианта со сделками и эквити…')

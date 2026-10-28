@@ -1,6 +1,6 @@
 ---
 name: spotgrid-report
-description: Generate and verify a local HTML report for one explicitly selected Spot Grid backtest or evaluated optimization candidate, including bot settings, performance, execution/equity charts and reproducibility evidence.
+description: Use when generating or verifying a local HTML report for a Spot Grid backtest, chain of chart zones, or evaluated optimization candidate.
 ---
 
 Use the `spotgrid` MCP tools. This workflow creates a local page and does not publish externally.
@@ -9,9 +9,11 @@ Start with `spotgrid_ensure_service`. Its workspace/absolute launchers identify 
 
 Identify the exact source research ID and candidate row. If the user says “best”, read the saved `best_id` and launch criterion with `spotgrid_get_result`. If they selected a table row or another metric, use that explicit row instead; do not silently substitute the launch winner. Read neighboring results when selection itself is requested. An invalid candidate cannot produce a report.
 
-Call `spotgrid_create_report(source_id, row_id, title, interval)`. For an ordinary saved simulation, omit row_id. Poll its returned research job ID. Do not treat running/error/cancelled as a finished report. If saved inputs or recomputed metrics differ, report the discrepancy; do not manufacture an equivalent page or relax matching.
+Call `spotgrid_create_report(source_id, row_id, title, interval)`. For an ordinary saved simulation or a completed zone chain, omit row_id. Poll its returned research job ID. Do not treat running/error/cancelled as a finished report. If saved inputs or recomputed metrics differ, report the discrepancy; do not manufacture an equivalent page or relax matching.
 
 The service replays an optimization candidate on the original training dates to obtain its own trades/equity, checks every stored metric, and freezes the page under data/reports. Existing simulation reports use their saved executions. Changed source candles block mixing new prices with old results. Settings, all model metrics, price/trade/equity/drawdown charts, complete CSV/JSON, source hashes and selection coverage are included.
+
+Zone reports compare both handoff policies in one page. Verify each stage's time and price boundaries, number of grids, starting and ending equity, transition fees, base residuals, and combined PnL. The transition-cost subtotal is already included in all fees and PnL. The standalone page includes both equity curves, stage tables and full CSV/JSON execution records; it does not claim live exchange fills.
 
 Verify completion, correct venue/pair, capital/quote asset, dates, selected row and metrics. If opening the page, inspect charts and units. The page trades are paginated; chart markers may aggregate several fills in a display candle. Whole-run CSV remains authoritative. The report's Print/PDF button uses browser printing; do not claim an exported PDF unless one was actually created.
 

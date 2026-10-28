@@ -273,7 +273,7 @@ async function refreshStudies(){
   if(!state.profile)return;
   try{
     const jobs=await api('/api/research/jobs'),selected=$('savedResearch').value;
-    $('savedResearch').innerHTML='<option value="">Выберите сохранённый расчёт</option>'+jobs.filter(j=>j.status==='done'&&['simulation','optimization'].includes(j.kind)).map(j=>`<option value="${j.id}">${j.kind==='optimization'?({adaptive:'Обзор',full:'Перебор',genetic:'Генетический'}[j.search_method]||'Перебор'):'Расчёт'} · ${esc(j.symbol)} · ${j.created_at.slice(0,16).replace('T',' ')} UTC · ${j.id.slice(0,6)}</option>`).join('');
+    $('savedResearch').innerHTML='<option value="">Выберите сохранённый расчёт</option>'+jobs.filter(j=>j.status==='done'&&['simulation','optimization','zones'].includes(j.kind)).map(j=>`<option value="${j.id}" data-kind="${j.kind}">${j.kind==='optimization'?({adaptive:'Обзор',full:'Перебор',genetic:'Генетический'}[j.search_method]||'Перебор'):j.kind==='zones'?'Цепочка зон':'Расчёт'} · ${esc(j.symbol)} · ${j.created_at.slice(0,16).replace('T',' ')} UTC · ${j.id.slice(0,6)}</option>`).join('');
     $('savedResearch').value=selected;
     const running=jobs.find(j=>j.status==='running');
     if(running&&!activeStudy){busyStudy(running.id);pollStudy();}
@@ -371,7 +371,9 @@ function initResearch(){
   };
   $('historyMode').onclick=()=>{studyViewSequence++;state.mode='history';setModeButtons();markResearchStale();metrics();loadView();};
   $('simulationMode').onclick=()=>{if(state.resultId)loadComputed(state.resultId,false);else toast('Сначала задайте параметры и нажмите «Рассчитать».');};
-  $('savedResearch').onchange=()=>{if($('savedResearch').value)loadComputed($('savedResearch').value,true);};
+  $('savedResearch').onchange=()=>{const selected=$('savedResearch').selectedOptions[0];if(!selected?.value)return;if(selected.dataset.kind==='zones'){
+    if(typeof zoneLoadResult==='function')zoneLoadResult(selected.value).then(()=>{document.querySelector('#zoneWorkspace').scrollIntoView({behavior:'smooth',block:'start'});}).catch(e=>error(e.message));
+  }else loadComputed(selected.value,true);};
   $('resultSort').onchange=()=>{optimizationPage=0;optimizationDirection=['max_drawdown_pct','fees_quote','lower','upper','intervals'].includes($('resultSort').value)?1:-1;renderOptimization();};
   $('sortDirection').onclick=()=>{optimizationDirection*=-1;renderOptimization();};
   $('validOnly').onchange=()=>{optimizationPage=0;renderOptimization();};

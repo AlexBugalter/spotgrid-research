@@ -194,7 +194,7 @@ class Handler(BaseHTTPRequestHandler):
                 parts=parsed.path.strip('/').split('/')
                 if len(parts)!=3:raise ValueError('Неизвестный файл отчёта')
                 folder=reporting.folder(RESEARCH,parts[1]);name=parts[2]
-                if not (name in {'index.html','data.json','meta.json','run.json','trades.csv','statement.csv','summary.csv','report.js','report.css','plotly.min.js','LICENSE-Plotly.txt'} or
+                if not (name in {'index.html','data.json','meta.json','run.json','trades.csv','statement.csv','summary.csv','report.js','report.css','zone_report.js','zone_report.css','plotly.min.js','LICENSE-Plotly.txt'} or
                         __import__('re').fullmatch(r'(?:trades|statement)-\d{4,8}\.json',name)):
                     raise ValueError('Неизвестный файл отчёта')
                 # Serve shared report assets from the current app version so existing frozen reports get UI fixes.
@@ -320,6 +320,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200,cleanup.clear_logs(market.DATA/'logs'))
             elif self.path=='/api/research/simulate':
                 self.send(202,RESEARCH.start('simulation',data))
+            elif self.path=='/api/research/zones':
+                self.send(202,RESEARCH.start('zones',data))
             elif self.path=='/api/research/optimize':
                 self.send(202,RESEARCH.start('optimization',data))
             elif self.path=='/api/research/cancel':

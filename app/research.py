@@ -9,7 +9,7 @@ import uuid
 import time
 from datetime import datetime,timezone
 
-from . import analytics,experiments,market,simulation,search,reporting
+from . import analytics,experiments,market,simulation,search,reporting,zone_sequence
 
 
 def now():
@@ -129,9 +129,9 @@ class Research:
         return self.get(jid)
 
     def start(self,kind,payload):
-        if kind not in ('simulation','optimization','report'):raise ValueError('Неизвестный тип исследования')
+        if kind not in ('simulation','optimization','zones','report'):raise ValueError('Неизвестный тип исследования')
         if kind=='report':payload=reporting.request(self,payload)
-        if kind in ('simulation','optimization') and payload.get('settings',{}).get('trailing_up'):
+        if kind in ('simulation','optimization','zones') and payload.get('settings',{}).get('trailing_up'):
             raise ValueError('Trailing Up пока нельзя рассчитать: модель сдвига сетки для выбранной биржи не подтверждена')
         # Validate potentially huge searches before starting any worker.
         if kind=='optimization':
@@ -145,6 +145,8 @@ class Research:
                      search_method=search.normalize_options(payload.get('search'))['method'] if kind=='optimization' else None,
                      done=0,total=1,venue=payload['settings']['venue'],symbol=payload['settings']['symbol'],
                      start=payload['start'],end=payload['end'])
+            if kind=='zones':
+                job['input']=dict(settings=payload['settings'],zones=payload['zones'])
             self.jobs[jid]=job;self.cancel_flags[jid]=flag
             self.write(self.path(jid,'.meta.json'),job)
         threading.Thread(target=self.run,args=(jid,payload),daemon=True).start()
@@ -213,6 +215,19 @@ class Research:
                                         lambda message:self.update(jid,message=message))
                 self.write(self.path(jid),{**result,'kind':'report'})
                 self.update(jid,status='done',done=1,total=1,message='Отчёт сохранён',report_id=jid,report_url=result['report_url'])
+                return
+            if self.jobs[jid]['kind']=='zones':
+                flag=self.cancel_flags[jid]
+                def zone_progress(done,total):
+                    self.update(jid,done=done,total=total,
+                                message=f'Цепочка зон: обработано {done:,} из {total:,} свечей для двух способов перехода')
+                result=zone_sequence.calculate(self.store,payload,cancel=flag.is_set,progress=zone_progress)
+                if flag.is_set():raise simulation.Cancelled('Расчёт зон отменён')
+                result.update(id=jid,created_at=self.jobs[jid]['created_at'])
+                self.write(self.path(jid),result)
+                self.update(jid,status='done',done=self.jobs[jid]['total'],
+                            message='Оба способа перехода рассчитаны',
+                            summary={mode:data['metrics'] for mode,data in result['policies'].items()})
                 return
             bars,settings,manifest=experiments.prepare(self.store,payload)
             flag=self.cancel_flags[jid]
@@ -302,6 +317,17 @@ class Research:
 
     def chart(self,jid,seconds,compact=False,window_start=None,window_end=None):
         result=self.result(jid)
+        if result['kind']=='zones':
+            def presentation(data):
+                if compact:return {k:v for k,v in data.items() if k not in ('trades','equity')}
+                equity=data['equity'];stride=max(1,(len(equity)+4999)//5000)
+                return {**data,'equity':equity[::stride]+([equity[-1]] if equity and (len(equity)-1)%stride else []),
+                        'trades':data['trades'][:5000],
+                        'equity_display_points':min(5001,len(equity)),
+                        'trades_display_count':min(5000,len(data['trades'])),
+                        'trades_total':len(data['trades'])}
+            return {k:v for k,v in result.items() if k!='policies'}|{'policies':{
+                mode:presentation(data) for mode,data in result['policies'].items()}}
         if result['kind']!='simulation':
             if compact:
                 best=next((r for r in result['rows'] if r['id']==result['best_id']),None)
@@ -367,6 +393,12 @@ class Research:
             for row in result['rows']:
                 writer.writerow([row['id'],row['valid'],*[row.get('parameters',{}).get(k) for k in parameters],
                                  *[(row['metrics'] or {}).get(k) for k in fields],row['error']])
+        elif result['kind']=='zones':
+            fields=['policy','zone','t','phase','side','quantity','price','kind','fee_amount','fee_asset','fee_quote']
+            writer.writerow(fields)
+            for mode in ('liquidate','carry'):
+                for row in result['policies'][mode]['trades']:
+                    writer.writerow([row.get(k) for k in fields])
         else:
             fields=['t','phase','side','quantity','price','kind','fee_amount','fee_asset','fee_quote']
             writer.writerow(fields)

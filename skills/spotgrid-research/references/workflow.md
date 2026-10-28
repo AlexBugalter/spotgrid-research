@@ -12,6 +12,12 @@ For missing history, `spotgrid_download_history(venue,symbol,start,end)` returns
 {"request":{"settings":{"venue":"binance","symbol":"SOLUSDT","lower":90,"upper":120,"intervals":20,"investment":300,"mode":"arithmetic","fee_pct":0.1,"taker_fee_pct":0.1,"path":"olhc","end_mode":"mark"},"start":"2026-10-14","end":"2026-10-19"}}
 ```
 
+`spotgrid_run_zones` takes the same `settings` and a list of 1–24 nonoverlapping UTC zones. Each zone has `start` (inclusive), `end` (exclusive), `lower`, `upper`, and `intervals`. The service requires full minute/second coverage from the first start through the last end, including gaps between zones. One job always calculates both `liquidate` and `carry` policies; do not resubmit separately for each policy. Use `spotgrid_get_job` to poll and `spotgrid_get_result` for both result summaries, or `spotgrid_create_report(source_id=job_id)` for the combined HTML/CSV/JSON report. Handoff costs include the end sale and next startup buy in `liquidate`, or the needed market rebalance in `carry`; these costs are already included in PnL and total fees.
+
+```json
+{"request":{"settings":{"venue":"binance","symbol":"BTCUSDT","lower":78000.0,"upper":88000.0,"intervals":10,"investment":300.0,"mode":"arithmetic","fee_pct":0.1,"taker_fee_pct":0.1},"zones":[{"start":"2026-10-18","end":"2026-10-19","lower":78000.0,"upper":88000.0,"intervals":10},{"start":"2026-10-19","end":"2026-10-20","lower":78000.0,"upper":90000.0,"intervals":10}]}}
+```
+
 Optimization adds `ranges`, `rank_by`, `holdout_pct`, `search` inside request:
 
 ```json

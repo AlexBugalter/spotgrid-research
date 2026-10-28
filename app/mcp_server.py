@@ -11,6 +11,7 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel,ConfigDict,Field,model_validator
 
 from .agent_client import LocalClient,ROOT
+from . import market
 
 Venue=Literal['binance','bybit']
 Symbol=Annotated[str,Field(pattern=r'^[A-Z0-9]{2,32}$',description='Exchange symbol, e.g. SOLUSDT or ETHBTC; no slash.')]
@@ -56,6 +57,25 @@ class BacktestRequest(Model):
     settings:BotSettings
     start:str=Field(min_length=10,max_length=40,description='UTC date/time, e.g. 2026-10-14. Inclusive.')
     end:str=Field(min_length=10,max_length=40,description='UTC date/time, e.g. 2026-10-21. Exclusive.')
+
+
+class TradingZone(Model):
+    start:str=Field(min_length=10,max_length=40,description='UTC zone start, inclusive; aligned to source candles.')
+    end:str=Field(min_length=10,max_length=40,description='UTC zone end, exclusive; aligned to source candles.')
+    lower:float=Field(gt=0)
+    upper:float=Field(gt=0)
+    intervals:int=Field(ge=2,le=500)
+
+    @model_validator(mode='after')
+    def valid_bounds(self):
+        if self.upper<=self.lower or market.timestamp(self.end)<=market.timestamp(self.start):
+            raise ValueError('Zone upper must exceed lower and end must follow start')
+        return self
+
+
+class ZoneRequest(Model):
+    settings:BotSettings
+    zones:list[TradingZone]=Field(min_length=1,max_length=24)
 
 
 class PriceRange(Model):
@@ -234,6 +254,15 @@ def run_backtest(request:BacktestRequest)->dict[str,Any]:
     return client.call('/api/research/simulate',request.model_dump(exclude_none=True))
 
 
+@tool('spotgrid_run_zones',readonly=False)
+def run_zones(request:ZoneRequest)->dict[str,Any]:
+    """Backtest 1–24 nonoverlapping UTC chart zones with both handoff policies: sell base to quote, or carry base and quote with any needed rebalance. Returns one job ID; poll status."""
+    data=request.model_dump(exclude_none=True)
+    data['start']=min(request.zones,key=lambda z:market.timestamp(z.start)).start
+    data['end']=max(request.zones,key=lambda z:market.timestamp(z.end)).end
+    return client.call('/api/research/zones',data)
+
+
 @tool('spotgrid_optimize',readonly=False)
 def optimize(request:OptimizationRequest)->dict[str,Any]:
     """Start bounded full/adaptive/genetic optimization. Optional ranges can search activation, TP/SL (including disabled), and sell-all-on-stop. Trailing Up is unsupported; holdout never selects the winner."""
@@ -310,7 +339,7 @@ def get_trades(research_id:JobId,offset:Annotated[int,Field(ge=0)]=0,limit:Annot
 
 @tool('spotgrid_create_report',readonly=False)
 def create_report(source_id:JobId,row_id:Annotated[int,Field(ge=1)]|None=None,title:Annotated[str,Field(max_length=160)]='Отчёт по выбранной спотовой сетке',interval:Interval='15m')->dict[str,Any]:
-    """Create a frozen local HTML report for a saved simulation or explicit optimization row. Omitted row uses the original launch winner. Replays/validates selected candidate; returns report job ID, then poll for URL."""
+    """Create a frozen local HTML report for a saved simulation, zone chain, or explicit optimization row. Zone reports compare both handoff policies; optimization row omission uses the launch winner. Returns report job ID."""
     return client.call('/api/reports/create',dict(source_id=source_id,row_id=row_id,title=title,interval=interval))
 
 

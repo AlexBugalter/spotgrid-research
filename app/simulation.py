@@ -100,20 +100,24 @@ def levels_for(c):
 
 
 class Grid:
-    def __init__(self,c,details=True):
+    def __init__(self,c,details=True,opening=None,opening_price=None):
         self.c=c
         self.levels=levels_for(c)
         self.maker=c['fee_pct']/100
         self.taker=c['taker_fee_pct']/100
         self.slip=c['slippage_bps']/10000
         self.step=c['quantity_step']
-        self.cash=c['investment']; self.base=0.; self.basis=0.
+        self.cash=float(opening['cash']) if opening else c['investment']
+        self.base=float(opening['base']) if opening else 0.
+        self.basis=float(opening['basis']) if opening else 0.
+        self.inherited=opening is not None
         self.reserved_cash=0.; self.reserved_base=0.
         self.orders={}; self.trades=[]; self.equity=[]; self.details=details
         self.fees=0.; self.realized=0.; self.grid_profit=0.; self.cycles=0
         self.fills=0; self.blocked=0; self.turnover=0.; self.q=0.
         self.active=False; self.activated=False; self.status='waiting'
-        self.peak=self.cash; self.max_drawdown=0.; self.max_drawdown_abs=0.; self.t=0; self.phase=0
+        self.peak=self.cash+self.base*(opening_price or 0) if opening else self.cash
+        self.max_drawdown=0.; self.max_drawdown_abs=0.; self.t=0; self.phase=0
         self.start_price=None; self.activation_time=None; self.refills=0
 
     def mark(self,price):
@@ -158,6 +162,8 @@ class Grid:
         return True
 
     def activate(self,price):
+        if self.inherited:
+            return self.activate_inherited(price)
         gap=bisect.bisect_left(self.levels,price)
         gap=min(gap,len(self.levels)-1)
         sells=len(self.levels)-gap-1
@@ -190,6 +196,58 @@ class Grid:
             self.reserved_base+=initial_sell_q
         self.activated=True; self.active=True; self.status='running'
         self.start_price=price; self.activation_time=self.t
+        self.mark(price)
+
+    def activate_inherited(self,price):
+        """Rebalance transferred spot holdings only as much as a new grid needs."""
+        gap=min(bisect.bisect_left(self.levels,price),len(self.levels)-1)
+        sells=len(self.levels)-gap-1
+        market_buy=price*(1+self.slip)
+        market_sell=price*(1-self.slip)
+        equity=self.cash+self.base*price
+        reserve=self.c['base_reserve_orders'] if self.c['venue']=='binance' else 0
+        denom=sum(self.levels[:gap])+market_buy*((sells+reserve)/(1-self.taker) if self.c['venue']=='binance' else sells)
+        max_q=round_step(equity*(1-self.c['reserve_pct']/100)/denom,self.step)
+        def position(q):
+            sell_q=q if self.c['venue']=='binance' else round_step(q*(1-self.taker),self.step)
+            target=sells*sell_q+reserve*q
+            if target>self.base+EPS:
+                gross=round_step((target-self.base)/(1-self.taker),self.step,True)
+                gross=max(gross,round_step(self.c['min_notional']/market_buy,self.step,True))
+                cash=self.cash-gross*market_buy
+                base=self.base+gross*(1-self.taker)
+                side='BUY';quantity=gross
+            else:
+                quantity=round_step(max(0,self.base-target),self.step)
+                if quantity*market_sell+EPS<self.c['min_notional']:quantity=0.
+                cash=self.cash+quantity*market_sell*(1-self.taker)
+                base=self.base-quantity
+                side='SELL' if quantity else None
+            needed=q*sum(self.levels[:gap])+equity*self.c['reserve_pct']/100
+            return cash,base,target,sell_q,side,quantity,needed
+        high=max(0,int(round(max_q/self.step)))
+        low=0
+        while low<high:
+            middle=(low+high+1)//2
+            cash,base,target,sell_q,_,_,needed=position(middle*self.step)
+            if cash+EPS>=needed and base+EPS>=target:low=middle
+            else:high=middle-1
+        self.q=round_step(low*self.step,self.step)
+        cash,base,target,sell_q,side,quantity,needed=position(self.q)
+        if (self.q<=0 or sell_q<=0 or min(self.q,sell_q)*self.levels[0]+EPS<self.c['min_notional']
+                or cash+EPS<needed or base+EPS<target):
+            raise ValueError('После переноса активов капитала недостаточно для новой сетки и минимального ордера')
+        if quantity and not self.trade(side,quantity,market_buy if side=='BUY' else market_sell,self.taker,'rebalance'):
+            raise ArithmeticError('Не удалось перебалансировать активы при переходе между зонами')
+        self.orders={}
+        for i in range(gap):
+            self.orders[i]=dict(side='BUY',quantity=self.q,cycle_cost=None)
+            self.reserved_cash+=self.q*self.levels[i]
+        for i in range(gap+1,len(self.levels)):
+            self.orders[i]=dict(side='SELL',quantity=sell_q,cycle_cost=None)
+            self.reserved_base+=sell_q
+        self.activated=True;self.active=True;self.status='running'
+        self.start_price=price;self.activation_time=self.t
         self.mark(price)
 
     def refill(self,price):
@@ -294,11 +352,21 @@ class Grid:
             self.stop(stop_price,reason)
 
 
-def simulate(bars,settings,details=True,cancel=lambda:False,progress=lambda done,total:None):
+def simulate(bars,settings,details=True,cancel=lambda:False,progress=lambda done,total:None,opening=None):
     c=normalize(settings)
     if not bars:
         raise ValueError('Нет котировок для расчёта')
-    grid=Grid(c,details)
+    if opening is not None:
+        if not isinstance(opening,dict):raise ValueError('Начальные активы должны быть объектом')
+        cash=number(opening.get('cash'),'Начальный quote')
+        base=number(opening.get('base'),'Начальный base')
+        basis=number(opening.get('basis'),'Себестоимость base')
+        if base<=EPS and basis>EPS:raise ValueError('Себестоимость без базового актива')
+        opening=dict(cash=cash,base=base,basis=basis)
+        if not math.isclose(cash+base*bars[0]['open'],c['investment'],rel_tol=1e-9,abs_tol=1e-6):
+            raise ValueError('Начальный капитал не совпадает с переданными активами')
+    grid=Grid(c,details,opening,bars[0]['open'])
+    initial_unrealized=(opening['base']*bars[0]['open']-opening['basis']) if opening else 0.
     outside=0; previous=bars[0]['open']; progress_every=max(256,math.ceil(len(bars)/500))
     for index,bar in enumerate(bars):
         if index%256==0 and cancel():
@@ -335,7 +403,7 @@ def simulate(bars,settings,details=True,cancel=lambda:False,progress=lambda done
             grid.equity[-1].update(value=grid.mark(last['close']),cash=grid.cash,base=grid.base,
                                    drawdown=(grid.mark(last['close'])/grid.peak-1)*100,fills_seen=grid.fills)
     final=grid.mark(last['close']); unrealized=grid.base*last['close']-grid.basis
-    if abs(final-c['investment']-grid.realized-unrealized)>max(1e-6,c['investment']*1e-9):
+    if abs(final-c['investment']-grid.realized-unrealized+initial_unrealized)>max(1e-6,c['investment']*1e-9):
         raise ArithmeticError('Не сошлась сверка реализованного и нереализованного PnL')
     bh_price=bars[0]['open']*(1+grid.slip)
     bh_qty=round_step(c['investment']/bh_price,grid.step)
@@ -350,6 +418,7 @@ def simulate(bars,settings,details=True,cancel=lambda:False,progress=lambda done
                  realized_pnl=grid.realized,unrealized_pnl=unrealized,
                  grid_profit_model=grid.grid_profit,fees_quote=grid.fees,turnover=grid.turnover,
                  fills=grid.fills,cycles=grid.cycles,cash=grid.cash,base=grid.base,
+                 basis=grid.basis,opening_unrealized_pnl=initial_unrealized,
                  quantity_per_buy=grid.q,blocked_orders=grid.blocked,reserve_refills=grid.refills,
                  outside_range_pct=outside/len(bars)*100,buy_hold_equity=bh_cash+bh_base*last['close'],
                  buy_hold_return_pct=((bh_cash+bh_base*last['close'])/c['investment']-1)*100,
@@ -362,6 +431,6 @@ def simulate(bars,settings,details=True,cancel=lambda:False,progress=lambda done
         warnings.append('Синтетический путь строит 48 линейных отрезков Open → Low → High → Close. Его исполнения эквивалентны OLHC в текущем движке; фактические тики не восстанавливаются.')
     if grid.blocked:
         warnings.append(f'Не размещено заявок / пополнений резерва из-за нехватки средств: {grid.blocked}.')
-    return dict(model_version=VERSION,identity_verified=False,config=c,levels=grid.levels,status='period_end' if grid.active else grid.status,
+    return dict(model_version=VERSION,identity_verified=False,config=c,opening=opening,levels=grid.levels,status='period_end' if grid.active else grid.status,
                 activation_time=grid.activation_time,metrics=metrics,trades=grid.trades,equity=grid.equity,
                 warnings=warnings,start=bars[0]['t'],end=last['t']+last['seconds'],base_seconds=bars[0]['seconds'])
