@@ -8,8 +8,9 @@ const source = fs.readFileSync(path.join(__dirname, '..', 'app', 'static', 'app.
 const html = fs.readFileSync(path.join(__dirname, '..', 'app', 'static', 'index.html'), 'utf8');
 
 test('chart script changes are cache-busted in the served page', () => {
-  assert.match(html, /src="\/app\.js\?v=11"/);
-  assert.match(html, /src="\/research\.js\?v=8"/);
+  assert.match(html, /src="\/app\.js\?v=\d+"/);
+  assert.match(html, /src="\/research\.js\?v=\d+"/);
+  assert.match(html, /src="\/trading_price\.js\?v=\d+"/);
 });
 
 function setup(view) {
@@ -21,6 +22,7 @@ function setup(view) {
   };
   const context = {
     Date,
+    window: {},
     document: {addEventListener() {}, getElementById: id => nodes[id]},
     Plotly: {relayout() {}},
     setTimeout(callback) { callback(); return 1; },

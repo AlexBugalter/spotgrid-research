@@ -28,20 +28,12 @@ DISPLAY_INTERVALS = (1, 60, 300, 900, 1800, 3600, 14400, 86400, 604800)
 
 
 def chart_candles(bars, requested_seconds, max_points=7000):
-    """Keep the full visible span; use a coarser overview only when needed."""
+    """Render the requested candle period across the full selected history."""
     if not bars:
         return [], requested_seconds
-    if max_points < 1:
-        raise ValueError('Лимит свечей графика должен быть положительным')
-    base = bars[0]['seconds']
-    needed_seconds = max(requested_seconds, math.ceil(len(bars) * base / max_points))
-    choices = [s for s in DISPLAY_INTERVALS if s >= needed_seconds and s % requested_seconds == 0]
-    display_seconds = choices[0] if choices else math.ceil(needed_seconds / requested_seconds) * requested_seconds
-    display = aggregate(bars, display_seconds)
-    while len(display) > max_points:
-        display_seconds *= 2
-        display = aggregate(bars, display_seconds)
-    return display, display_seconds
+    if bars[0]['seconds'] == requested_seconds:
+        return bars, requested_seconds
+    return aggregate(bars, requested_seconds), requested_seconds
 
 
 def chart_window(start, end, window_start=None, window_end=None):

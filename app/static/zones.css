@@ -10,8 +10,10 @@
 .zone-progress{justify-content:flex-start;margin:8px 0 12px}
 .zone-progress progress{width:min(520px,80%);height:12px;accent-color:var(--accent)}
 .zone-rows{display:grid;gap:8px}
-.zone-row{display:grid;grid-template-columns:80px repeat(2,minmax(155px,1.4fr)) repeat(2,minmax(110px,.8fr)) 80px auto;align-items:end;gap:9px;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--panel)}
+.zone-row{display:grid;grid-template-columns:80px repeat(2,minmax(155px,1.4fr)) repeat(2,minmax(110px,.8fr)) auto auto;align-items:end;gap:9px;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--panel)}
+.zone-row.active{border-color:#a66ae3;background:rgba(150,74,213,.08)}
 .zone-row strong{align-self:center;color:#d5b5ff}
+.zone-row [data-zone-activate].active{border-color:#a66ae3;color:#dec3ff}
 .zone-row label{display:grid;gap:5px;color:var(--muted);font-size:11px}
 .zone-row input{width:100%;min-width:0;box-sizing:border-box}
 #zoneResults{margin-top:18px;border-top:1px solid var(--line);padding-top:16px}

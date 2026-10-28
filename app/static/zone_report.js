@@ -17,8 +17,14 @@ async function start(){
   const measures=[['Начальный капитал','initial_equity'],['Конечный капитал','final_equity'],
     ['Общий PnL','total_pnl'],['Доходность, %','return_pct'],['Комиссии','fees_quote'],
     ['Издержки переходов¹','transition_cost_quote'],['Исполнения','fills'],['Просадка по закрытиям, %','max_close_drawdown_pct']];
+  const activity=r.activity||{};
+  measures.push(['Дней в работе','active_days'],['Дней вне ценового диапазона','outside_days']);
   document.getElementById('comparison').innerHTML=table(['Показатель','Продажа base','Перенос base и quote'],
-    measures.map(([label,key])=>[label,fmt(modes.liquidate.metrics[key],key==='fills'?0:6),fmt(modes.carry.metrics[key],key==='fills'?0:6)]));
+    measures.map(([label,key])=>{
+      const digits=key==='fills'?0:['active_days','outside_days'].includes(key)?2:6;
+      const value=['active_days','outside_days'].includes(key)?activity[key]:null;
+      return [label,fmt(value??modes.liquidate.metrics[key],digits),fmt(value??modes.carry.metrics[key],digits)];
+    }));
   const settings=Object.entries(r.settings).filter(([k])=>!['strategy'].includes(k));
   document.getElementById('settings').innerHTML=settings.map(([key,value])=>`<div class="setting"><span>${safe(settingNames[key]||key)}</span><strong>${safe(value===null?'—':typeof value==='boolean'?value?'Да':'Нет':value)}</strong></div>`).join('');
   const stages=[];
@@ -31,13 +37,29 @@ async function start(){
   for(const [name,label] of [['liquidate','Продажа base'],['carry','Перенос активов']])for(const t of modes[name].trades)
     trades.push([label,t.zone,date(t.t),t.side,t.kind,fmt(t.quantity,8),fmt(t.price,8),fmt(t.fee_quote,8)]);
   document.getElementById('trades').innerHTML=table(['Переход','Зона','Время','Сторона','Причина','Количество','Цена','Комиссия '+quote],trades);
-  document.getElementById('warnings').innerHTML=[...r.warnings,'¹ Издержки переходов уже включены в комиссии и PnL.'].map(w=>`<li>${safe(w)}</li>`).join('');
-  const curves=Object.entries(modes).map(([name,o])=>({type:'scatter',mode:'lines',name:name==='liquidate'?'Продажа base':'Перенос активов',
-    x:o.equity.map(p=>new Date(p.t*1000).toISOString()),y:o.equity.map(p=>p.value),
-    line:{color:name==='liquidate'?'#f0b90b':'#aa75e5',width:2},connectgaps:false}));
+  document.getElementById('warnings').innerHTML=[...r.warnings,
+    'Дни в работе — суммарная длительность выбранных зон. Дни вне диапазона — длительность свечей внутри этих зон, закрывшихся за верхней или нижней ценовой границей.',
+    '¹ Издержки переходов уже включены в комиссии и PnL.'].map(w=>`<li>${safe(w)}</li>`).join('');
+  const initial=modes.liquidate.metrics.initial_equity;
+  const colors={profit:'#16c784',loss:'#ea3943'};
+  const styles={liquidate:'solid',carry:'dash'};
+  const labels={liquidate:'Продажа base',carry:'Перенос активов'};
+  const curves=[];
+  for(const [name,o] of Object.entries(modes)){
+    const x=o.equity.map(p=>new Date(p.t*1000).toISOString()),pnl=o.equity.map(p=>p.value-initial);
+    for(const side of ['profit','loss']){
+      const positive=side==='profit';
+      curves.push({type:'scatter',mode:'lines',x,
+        y:pnl.map(v=>positive?(v>=0?v:null):(v<=0?v:null)),connectgaps:false,
+        name:labels[name],legendgroup:name,showlegend:side==='profit',
+        line:{width:2,color:colors[side],dash:styles[name]},
+        fill:'tozeroy',fillcolor:positive?'rgba(22,199,132,0.12)':'rgba(234,57,67,0.12)',
+        hovertemplate:`%{x|%d %b %H:%M}<br>PnL: %{y:.2f} ${quote}<extra>${labels[name]}</extra>`});
+    }
+  }
   Plotly.newPlot('equity',curves,{paper_bgcolor:'#1e2329',plot_bgcolor:'#1e2329',font:{color:'#a8b2c1'},
-    margin:{l:65,r:25,t:30,b:40},xaxis:{type:'date',gridcolor:'#343b46'},
-    yaxis:{title:'Капитал · '+quote,gridcolor:'#343b46'},legend:{orientation:'h'}},
-    {responsive:true,displaylogo:false});
+    hovermode:'x unified',margin:{l:65,r:25,t:54,b:40},xaxis:{type:'date',gridcolor:'#343b46'},
+    yaxis:{title:'PnL · '+quote,gridcolor:'#343b46',zeroline:true,zerolinecolor:'#687386',zerolinewidth:1},
+    legend:{orientation:'h'}},{responsive:true,displaylogo:false});
 }
 document.addEventListener('DOMContentLoaded',()=>start().catch(e=>{document.getElementById('subtitle').textContent=e.message;}));

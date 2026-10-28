@@ -15,3 +15,5 @@ The Python UI/research application uses the Python standard library. Optional IA
 ## Optional MCP adapter
 
 The separately installed `.venv-mcp` uses the official MIT-licensed Model Context Protocol Python SDK 2.3.0: https://github.com/modelcontextprotocol/python-sdk. See `requirements-mcp.txt`; dependency distributions retain their license metadata in the environment. PyYAML 6.0.3 is used only for skill-development validation, not by the trading engine or MCP tools.
+
+TradingView Lightweight Charts 5.1.0 powers the price chart. Copyright (c) TradingView, Inc. Apache License 2.0; local license: app/static/vendor/LICENSE-Lightweight-Charts.txt and attribution notice: app/static/vendor/NOTICE-Lightweight-Charts.txt. The application's footer links to https://www.tradingview.com/. Source: https://github.com/tradingview/lightweight-charts.

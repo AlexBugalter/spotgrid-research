@@ -232,12 +232,14 @@ async function loadComputed(id,apply=true,windowRange=null){
     const result=await api('/api/research/result?'+query);
     if(sequence!==studyViewSequence)return;
     if(result.kind!=='simulation'){
+      if(apply&&typeof zoneDeactivate==='function')zoneDeactivate();
       showOptimization(result);return;
     }
     const metadata=state.profiles.find(p=>p.venue===result.config.venue&&p.symbol===result.config.symbol);
     result.config.base_asset??=metadata?.base_asset;result.config.quote_asset??=metadata?.quote_asset;
     if(apply)applyRunControls(result);
     else if(state.resultId!==id)return;
+    if((apply||state.mode!=='simulation')&&typeof zoneDeactivate==='function')zoneDeactivate();
     state.viewSeq++;state.mode='simulation';state.resultId=id;state.calculation=result;
     state.computed={...result.chart,metrics:result.metrics,id};
     $('savedResearch').value=id;
@@ -256,6 +258,7 @@ async function loadComputed(id,apply=true,windowRange=null){
 }
 function renderSimMetrics(){
   const r=state.calculation;if(!r)return;
+  $('metricsTitle').textContent='Показатели симуляции';
   const m=r.metrics;
   const items=[['Капитал в модели',m.final_equity,r.config.quote_asset,false],['Общий PnL',m.total_pnl,r.config.quote_asset,true],
     ['Доходность',m.return_pct,'%',true],['Макс. просадка',m.max_drawdown_pct,'%',false],['Комиссии',m.fees_quote,r.config.quote_asset+' экв.',false]];

@@ -52,6 +52,13 @@ def calculate(store, payload, cancel=lambda: False, progress=lambda done, total:
             raise ValueError(f'Зона {index}: время границ должно совпадать с исходными свечами ({step} с)')
         if zone['start'] < manifest['start'] or zone['end'] > manifest['end']:
             raise ValueError(f'Зона {index}: выход за пределы котировок')
+    active_seconds = sum(zone['end'] - zone['start'] for zone in zones)
+    outside_seconds = 0
+    for zone in zones:
+        left = (zone['start'] - manifest['start']) // step
+        right = (zone['end'] - manifest['start']) // step
+        outside_seconds += step * sum(1 for bar in all_bars[left:right]
+                                      if bar['close'] < zone['lower'] or bar['close'] > zone['upper'])
     total_bars = sum((z['end'] - z['start']) // step for z in zones) * 2
     complete = 0
     outcomes = {}
@@ -151,6 +158,9 @@ def calculate(store, payload, cancel=lambda: False, progress=lambda done, total:
                                              max_close_drawdown_pct=min((p['drawdown'] for p in timeline), default=0.)*-1))
     progress(total_bars, total_bars)
     return dict(kind='zones', zones=zones, settings=normalized, manifest=manifest,
+                activity=dict(active_days=active_seconds / 86400,
+                              outside_days=outside_seconds / 86400,
+                              outside_definition='Исходные свечи в границах зон с закрытием ниже нижней или выше верхней цены.'),
                 policies=outcomes, start=zones[0]['start'], end=zones[-1]['end'],
                 model_version=simulation.VERSION, identity_verified=False,
                 warnings=['Переходы по OHLC-модели; очередь заявок, частичные исполнения и BNB не моделируются.',

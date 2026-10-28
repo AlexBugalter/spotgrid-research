@@ -22,6 +22,25 @@ def create(research, rid, payload, source, cancel, progress):
                 symbol=source['settings']['symbol'], start=source['start'], end=source['end'],
                 report_url=f'/reports/{rid}/index.html', json_url=f'/reports/{rid}/run.json',
                 csv_url=f'/reports/{rid}/trades.csv', summary_url=f'/reports/{rid}/summary.csv')
+    if not source.get('activity'):
+        # Backfill older saved zone runs from the original candle store.
+        step = source['manifest']['base_seconds']
+        bars = research.store.load(source['settings']['venue'], source['settings']['symbol'],
+                                   source['start'], source['end'], step, max_rows=None)
+        active_seconds = sum(z['end'] - z['start'] for z in source['zones'])
+        outside_seconds = 0
+        zone_index = 0
+        for bar in bars:
+            while zone_index < len(source['zones']) and bar['t'] >= source['zones'][zone_index]['end']:
+                zone_index += 1
+            if zone_index == len(source['zones']):
+                break
+            zone = source['zones'][zone_index]
+            if zone['start'] <= bar['t'] < zone['end'] and (bar['close'] < zone['lower'] or bar['close'] > zone['upper']):
+                outside_seconds += step
+        source['activity'] = dict(active_days=active_seconds / 86400,
+                                  outside_days=outside_seconds / 86400,
+                                  outside_definition='Свечи внутри выбранных зон, закрывшиеся за ценовыми границами.')
     display = {k:v for k,v in source.items() if k != 'policies'}
     display['policies'] = {}
     for name, outcome in source['policies'].items():

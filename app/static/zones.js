@@ -2,7 +2,7 @@
 
 let zoneItems=[],zoneDrawing=false,zoneResult=null,zoneJob=null,zoneRevision=0;
 let zoneTimer=null,zonePollTimer=null,zoneCancelRequested=false;
-let zoneIgnoreRelayout=false;
+let zoneIgnoreRelayout=false,zoneActive=false,zoneActiveIndex=0,zoneSyncingForm=false,zoneFormSignature=null;
 const zoneSeconds=()=>Number(chartView()?.base_seconds)||60;
 const zoneKey=()=>state.profile?`${state.profile.venue}-${state.profile.symbol}`:'';
 const zoneDate=t=>new Date(t*1000).toISOString().slice(0,19);
@@ -10,16 +10,104 @@ const zoneLabel=t=>utc(t)+' UTC';
 
 function zonePersist(){if(zoneKey()){
   localStorage.setItem('spotgrid-zones-'+zoneKey(),JSON.stringify(zoneItems));
+  localStorage.setItem('spotgrid-zone-active-'+zoneKey(),String(zoneActiveIndex));
   localStorage.removeItem('spotgrid-zones-last-'+zoneKey());
 }}
 function zoneMessage(message,problem=false){const node=$('zoneMessage');node.textContent=message;node.classList.toggle('negative',problem);}
-function zoneDrawState(value){zoneDrawing=value;const button=$('zoneDraw');button.classList.toggle('active',value);button.setAttribute('aria-pressed',String(value));button.textContent=value?'▣ Рисуйте на графике':'▭ Зона';const node=$('priceChart');if(node?._fullLayout)Plotly.relayout(node,{dragmode:value?'drawrect':'pan'});}
+function zoneIsActive(){return zoneActive;}
+function zoneMetricsActive(){return zoneActive;}
+function zoneRenderSummary(){
+  const quote=quoteAsset(),policyName=$('zonePolicy')?.value||'liquidate';
+  const label=policyName==='liquidate'?'Продажа base':'Перенос активов';
+  const result=zoneResult?.policies?.[policyName],m=result?.metrics;
+  // Older saved zone results may omit initial_equity from policy metrics.
+  // The normalized run settings retain the exact starting quote capital.
+  const investmentCandidates=[m?.initial_equity,zoneResult?.settings?.investment,$('investment')?.value];
+  const investment=investmentCandidates.map(Number).find(Number.isFinite);
+  const items=[
+    ['Начальный капитал',Number.isFinite(investment)?money(investment,quote):null,quote,false],
+    ['Общий PnL',m?.total_pnl??null,quote,true],
+    ['Все комиссии, включая переходы',m?.fees_quote??null,quote,false],
+    ['Макс. просадка по закрытиям',m?.max_close_drawdown_pct??null,'%',false],
+    ['Конечный капитал',m?.final_equity??null,quote,false]
+  ];
+  $('metricsTitle').textContent='Показатели зонного исследования';
+  $('metrics').innerHTML=items.map(([name,value,unit,signed])=>{
+    const shown=value===null?'—':unit==='%'?num(value,2)+' %':money(value,quote)+' '+unit;
+    return `<div><div class="metric-label">${name}</div><div class="metric-value ${signed&&value!==null?(Number(value)>=0?'positive':'negative'):''}">${shown}</div><div class="metric-sub">${value===null?'Рассчитайте выбранные зоны':unit}</div></div>`;
+  }).join('');
+  const policyLabel=policyName==='liquidate'?'Продажа base':'Перенос активов';
+  $('snapshotLabel').textContent=`Общий итог · ${zoneItems.length} ${zoneItems.length===1?'зона':'зон'} · ${policyLabel}${m?'':' · расчёт не завершён'}`;
+}
+function zoneFormState(){return JSON.stringify(['lower','upper','grids','investment','mode','fee','takerFee','marketSlippage',
+  'quoteReserve','baseReserve','executionPath','finishMode','triggerEnabled','triggerPrice','tpsl','takeProfit','stopLoss','sellOnStop']
+  .map(id=>{const el=$(id);return el?.type==='checkbox'?el.checked:el?.value;}));}
+function zoneSyncActiveToForm(){
+  const zone=zoneItems[zoneActiveIndex];if(!zone)return;
+  const source=zoneResult?.settings||{},fields={lower:zone.lower,upper:zone.upper,grids:zone.intervals,
+    investment:source.investment,mode:source.mode,fee:source.fee_pct,takerFee:source.taker_fee_pct,
+    marketSlippage:source.slippage_bps,quoteReserve:source.reserve_pct,baseReserve:source.base_reserve_orders,
+    executionPath:source.path,finishMode:source.end_mode};
+  zoneSyncingForm=true;
+  try{
+    for(const [id,value] of Object.entries(fields))if(value!==undefined&&value!==null&&$(id))$(id).value=value;
+    if(source.trailing_up!==undefined)$('trailing').checked=source.trailing_up===true;
+    if(source.trigger_price!==undefined){$('triggerEnabled').checked=source.trigger_price!==null;$('triggerPrice').value=source.trigger_price||'';}
+    if(source.take_profit!==undefined||source.stop_loss!==undefined){
+      $('tpsl').checked=source.take_profit!==null||source.stop_loss!==null;
+      $('takeProfit').value=source.take_profit||'';$('stopLoss').value=source.stop_loss||'';
+    }
+    if(source.sell_all_on_stop!==undefined)$('sellOnStop').checked=source.sell_all_on_stop===true;
+    toggleConditions();if(typeof formHints==='function')formHints();
+  }finally{zoneSyncingForm=false;}
+  zoneFormSignature=zoneFormState();
+}
+function zoneDeactivate(){
+  zoneRevision++;zoneActive=false;zoneDrawing=false;zoneResult=null;clearTimeout(zoneTimer);
+  if(zoneKey())localStorage.removeItem('spotgrid-zones-last-'+zoneKey());
+  $('zoneResults').classList.add('hidden');zoneDrawState(false);
+  if(typeof metrics==='function')metrics();
+}
+function zoneSelectActive(index){
+  if(!Number.isInteger(index)||!zoneItems[index])return;
+  zoneActive=true;zoneActiveIndex=index;zoneSyncActiveToForm();zoneRenderRows();drawPrice();
+  if(zoneResult)zoneMessage(`Активна зона ${index+1}; параметры справа соответствуют ей.`);
+}
+function zoneFormParametersChanged(){
+  if(zoneSyncingForm||!zoneActive||!zoneItems[zoneActiveIndex])return;
+  const nextSignature=zoneFormState();if(nextSignature===zoneFormSignature)return;
+  const values={lower:Number($('lower').value),upper:Number($('upper').value),intervals:Number($('grids').value)};
+  if(!Number.isFinite(values.lower+values.upper+values.intervals)||values.lower<=0||values.upper<=values.lower||!Number.isInteger(values.intervals))return;
+  const zone=zoneItems[zoneActiveIndex],gridChanged=zone.lower!==values.lower||zone.upper!==values.upper||zone.intervals!==values.intervals;
+  if(gridChanged){Object.assign(zone,values);zonePersist();
+    const row=$('zoneRows').querySelectorAll('.zone-row')[zoneActiveIndex];
+    if(row)for(const [key,value] of [['lower',zone.lower],['upper',zone.upper],['intervals',zone.intervals]]){
+      const input=row.querySelector(`input[data-key="${key}"]`);if(input&&document.activeElement!==input)input.value=value;
+    }
+  }
+  zoneFormSignature=nextSignature;zoneRevision++;zoneResult=null;$('zoneResults').classList.add('hidden');zoneRenderSummary();
+  if(gridChanged)drawPrice();zoneSchedule();
+}
+function zoneGridShapes(layout){
+  if(!zoneActive||!zoneItems.length)return false;
+  const mode=$('mode').value;if(!['arithmetic','geometric'].includes(mode))return true;
+  for(const zone of zoneItems)for(let i=0;i<=zone.intervals;i++){
+    const price=mode==='arithmetic'?zone.lower+(zone.upper-zone.lower)*i/zone.intervals:
+      zone.lower*(zone.upper/zone.lower)**(i/zone.intervals);
+    layout.shapes.push({type:'line',xref:'x',x0:iso(zone.start),x1:iso(zone.end),yref:'y',y0:price,y1:price,
+      line:{color:i===0||i===zone.intervals?'rgba(166,106,227,.72)':'rgba(166,106,227,.42)',width:i===0||i===zone.intervals?1.2:.7,dash:'dash'},layer:'below'});
+  }
+  return true;
+}
+function zoneDrawState(value){zoneDrawing=value;const button=$('zoneDraw');button.classList.toggle('active',value);button.setAttribute('aria-pressed',String(value));button.textContent=value?'▣ Рисуйте на графике':'▭ Зона';const node=$('priceChart');if(node?._fullLayout)Plotly.relayout(node,{dragmode:value?'drawrect':'pan'});if(typeof updateTradingZones==='function')updateTradingZones();}
 function zoneProfileChanged(){
   clearTimeout(zoneTimer);zoneRevision++;zoneResult=null;
   try{const saved=JSON.parse(localStorage.getItem('spotgrid-zones-'+zoneKey())||'[]');
     zoneItems=Array.isArray(saved)?saved.filter(z=>Number.isFinite(z.start+z.end+z.lower+z.upper+z.intervals)&&z.end>z.start&&z.upper>z.lower).slice(0,24):[];
   }catch{zoneItems=[];}
+  zoneActive=zoneItems.length>0;zoneActiveIndex=Math.max(0,Math.min(zoneItems.length-1,Number(localStorage.getItem('spotgrid-zone-active-'+zoneKey()))||0));
   zoneDrawState(false);$('zoneResults').classList.add('hidden');zoneRenderRows();
+  if(!zoneActive&&typeof metrics==='function')metrics();
   const savedId=localStorage.getItem('spotgrid-zones-last-'+zoneKey());
   const revision=zoneRevision;
   if(savedId)zoneLoadResult(savedId,true,revision).catch(()=>{});
@@ -32,6 +120,7 @@ function zoneShape(zone,index){
       textposition:'top left',font:{color:'#ddb4ff',size:11}}};
 }
 function zoneDecoratePrice(layout){
+  if(!zoneActive)return;
   zoneIgnoreRelayout=true;
   if(zoneDrawing){layout.dragmode='drawrect';layout.newshape={fillcolor:'rgba(150,74,213,.14)',opacity:1,
     line:{color:'#a66ae3',width:2},editable:true};}
@@ -46,7 +135,7 @@ function zoneDecoratePrice(layout){
   });
 }
 function zonePriceTraces(traces){
-  if(!zoneResult||!$('showTrades').checked)return;
+  if(!zoneActive||!zoneResult||!$('showTrades').checked)return;
   const policy=zoneResult.policies[$('zonePolicy').value];if(!policy)return;
   for(const side of ['BUY','SELL']){
     const rows=policy.trades.filter(t=>t.side===side);
@@ -79,39 +168,49 @@ function zoneOnPricePlot(node){
       const parsed=zoneReadShape(shape);if(!parsed)continue;
       const match=/^spotgrid-zone-(\d+)$/.exec(shape.name||'');
       if(match){const index=Number(match[1]);if(zoneItems[index]&&JSON.stringify(zoneItems[index])!==JSON.stringify({...parsed,intervals:zoneItems[index].intervals})){
-        zoneItems[index]={...parsed,intervals:zoneItems[index].intervals};changed=true;}}
-      else if(zoneItems.length<24){zoneItems.push(parsed);changed=true;}
+        zoneItems[index]={...parsed,intervals:zoneItems[index].intervals};zoneActiveIndex=index;changed=true;}}
+      else if(zoneItems.length<24){zoneItems.push(parsed);zoneActiveIndex=zoneItems.length-1;changed=true;}
     }
-    if(changed){zoneIgnoreRelayout=true;zonePersist();zoneRevision++;zoneResult=null;$('zoneResults').classList.add('hidden');
-      zoneRenderRows();zoneDrawState(false);drawPrice();zoneSchedule();}
+    if(changed){zoneIgnoreRelayout=true;zoneActive=true;zonePersist();zoneRevision++;zoneResult=null;$('zoneResults').classList.add('hidden');
+      zoneSyncActiveToForm();zoneRenderRows();zoneDrawState(false);drawPrice();zoneSchedule();}
   });
   zoneIgnoreRelayout=false;
 }
 function zoneRenderRows(){
   const node=$('zoneRows');
-  if(!zoneItems.length){node.innerHTML='';zoneMessage('Зоны ещё не заданы. Нарисуйте прямоугольник на графике.');return;}
+  if(!zoneItems.length){node.innerHTML='';zoneActive=false;zoneMessage('Зоны ещё не заданы. Нарисуйте прямоугольник на графике.');return;}
+  if(zoneActive){zoneSyncActiveToForm();zoneRenderSummary();}
   zoneMessage(`${zoneItems.length} зон · время UTC; правая граница не включена в торговлю. Пересечения зон не допускаются.`);
-  node.innerHTML=zoneItems.map((z,i)=>`<div class="zone-row"><strong>Зона ${i+1}</strong>
+  node.innerHTML=zoneItems.map((z,i)=>`<div class="zone-row ${i===zoneActiveIndex&&zoneActive?'active':''}"><strong>Зона ${i+1}</strong>
     <label>Начало UTC <input data-zone="${i}" data-key="start" type="datetime-local" step="1" value="${zoneDate(z.start)}"></label>
     <label>Конец UTC <input data-zone="${i}" data-key="end" type="datetime-local" step="1" value="${zoneDate(z.end)}"></label>
     <label>Нижняя цена <input data-zone="${i}" data-key="lower" type="number" min="0" step="any" value="${z.lower}"></label>
     <label>Верхняя цена <input data-zone="${i}" data-key="upper" type="number" min="0" step="any" value="${z.upper}"></label>
     <label>Сеток <input data-zone="${i}" data-key="intervals" type="number" min="2" max="${state.profile.venue==='bybit'?200:500}" step="1" value="${z.intervals}"></label>
+    <button type="button" class="small-button ${i===zoneActiveIndex&&zoneActive?'active':''}" data-zone-activate="${i}" aria-pressed="${i===zoneActiveIndex&&zoneActive}">В поля</button>
     <button type="button" class="small-button" data-zone-delete="${i}" aria-label="Удалить зону ${i+1}">Удалить</button></div>`).join('');
   node.querySelectorAll('input[data-zone]').forEach(input=>{
     const commit=()=>{
     const index=Number(input.dataset.zone),key=input.dataset.key;
+    zoneActive=true;zoneActiveIndex=index;
     const value=key==='start'||key==='end'?Date.parse(input.value+'Z')/1000:Number(input.value);
     if(!Number.isFinite(value)){zoneMessage('Введите корректное значение границы.',true);return;}
     if(zoneItems[index][key]===value)return;
-    zoneItems[index][key]=value;zonePersist();zoneRevision++;zoneResult=null;
+    zoneItems[index][key]=value;zonePersist();zoneRevision++;zoneResult=null;zoneSyncActiveToForm();zoneRenderSummary();
     $('zoneResults').classList.add('hidden');drawPrice();zoneSchedule();
     };
     input.oninput=commit;input.onchange=commit;
   });
+  node.querySelectorAll('[data-zone-activate]').forEach(button=>button.onclick=()=>{
+    const index=Number(button.dataset.zoneActivate);zoneActive=true;zoneActiveIndex=index;
+    localStorage.setItem('spotgrid-zone-active-'+zoneKey(),String(index));zoneSyncActiveToForm();zoneRenderRows();drawPrice();
+  });
   node.querySelectorAll('[data-zone-delete]').forEach(button=>button.onclick=()=>{
-    zoneItems.splice(Number(button.dataset.zoneDelete),1);zonePersist();zoneRevision++;
-    zoneResult=null;$('zoneResults').classList.add('hidden');zoneRenderRows();drawPrice();zoneSchedule();
+    const removed=Number(button.dataset.zoneDelete);zoneItems.splice(removed,1);zonePersist();zoneRevision++;
+    zoneResult=null;if(zoneActiveIndex>removed)zoneActiveIndex--;else if(zoneActiveIndex>=zoneItems.length)zoneActiveIndex=Math.max(0,zoneItems.length-1);
+    if(!zoneItems.length){zoneActive=false;referenceForm();}
+    localStorage.setItem('spotgrid-zone-active-'+zoneKey(),String(zoneActiveIndex));
+    $('zoneResults').classList.add('hidden');zoneRenderRows();if(!zoneActive&&typeof metrics==='function')metrics();drawPrice();zoneSchedule();
   });
 }
 function zoneValidate(){
@@ -161,9 +260,10 @@ async function zoneLoadResult(id,silent=false,expectedRevision=null){
   const result=await api('/api/research/result?id='+encodeURIComponent(id)+'&interval='+state.interval);
   if(result.kind!=='zones'||result.settings.venue!==state.profile.venue||result.settings.symbol!==state.profile.symbol)return;
   if(expectedRevision!==null&&expectedRevision!==zoneRevision)return;
-  zoneResult=result;zoneItems=result.zones.map(z=>({...z}));zonePersist();zoneRenderRows();zoneDrawState(false);
+  zoneResult=result;zoneItems=result.zones.map(z=>({...z}));zoneActive=true;zoneActiveIndex=0;
+  localStorage.setItem('spotgrid-zone-active-'+zoneKey(),'0');zonePersist();zoneRenderRows();zoneDrawState(false);
   localStorage.setItem('spotgrid-zones-last-'+zoneKey(),id);
-  zoneRenderResult();drawPrice();if(!silent)zoneMessage('Оба варианта перехода рассчитаны; отчёт и журнал приведены ниже.');
+  zoneRenderResult();zoneRenderSummary();drawPrice();if(!silent)zoneMessage('Оба варианта перехода рассчитаны; отчёт и журнал приведены ниже.');
 }
 function zoneRenderResult(){
   if(!zoneResult)return;
@@ -186,18 +286,38 @@ function zoneRenderResult(){
     `<tr><td>${t.zone}</td><td>${utc(t.t)}</td><td>${t.side}</td><td>${esc(t.kind)}</td><td>${num(t.quantity,8)}</td><td>${priceNum(t.price)}</td><td>${num(t.fee_quote,8)} ${esc(quote)}</td></tr>`).join('')}</tbody></table></div><p class="tiny muted">Показано ${Math.min(200,trades.length)} из ${policy.trades_total}. Полный журнал двух режимов — в CSV.</p>`;
   $('zoneReportNote').textContent=`¹ Издержки переходов включены в комиссии и PnL: taker-комиссия + проскальзывание относительно рыночной цены. Не прибавляйте их второй раз. ${result.warnings.join(' ')}`;
   $('zoneExports').innerHTML=`<a href="/api/research/export?id=${encodeURIComponent(result.id)}&format=csv" download>Скачать общий журнал CSV</a><a href="/api/research/export?id=${encodeURIComponent(result.id)}&format=json" download>Скачать полный отчёт JSON</a>`;
-  const curves=Object.entries(result.policies).map(([name,data])=>({type:'scatter',mode:'lines',
-    x:data.equity.map(p=>iso(p.t)),y:data.equity.map(p=>p.value),connectgaps:false,
-    name:name==='liquidate'?'Продажа base':'Перенос активов',line:{width:2,color:name==='liquidate'?'#f0b90b':'#9e71e0'}}));
-  Plotly.react('zoneEquityChart',curves,{...baseLayout(),showlegend:true,
-    legend:{orientation:'h',font:{color:css('--muted')}},margin:{l:48,r:20,t:22,b:40},
-    xaxis:{type:'date',gridcolor:css('--line')},yaxis:{title:`Капитал · ${quote}`,gridcolor:css('--line')}},plotConfig);
+  const initial=result.policies.liquidate.metrics.initial_equity;
+  const colors={profit:'#16c784',loss:'#ea3943'};
+  const styles={liquidate:'solid',carry:'dash'};
+  const labels={liquidate:'Продажа base',carry:'Перенос активов'};
+  const curves=[];
+  for(const [name,data] of Object.entries(result.policies)){
+    const x=data.equity.map(p=>iso(p.t)),pnl=data.equity.map(p=>p.value-initial);
+    for(const side of ['profit','loss']){
+      const positive=side==='profit';
+      curves.push({type:'scatter',mode:'lines',x,
+        y:pnl.map(v=>positive?(v>=0?v:null):(v<=0?v:null)),connectgaps:false,
+        name:labels[name],legendgroup:name,showlegend:side==='profit',
+        line:{width:2,color:colors[side],dash:styles[name]},
+        fill:'tozeroy',fillcolor:positive?'rgba(22,199,132,0.12)':'rgba(234,57,67,0.12)',
+        hovertemplate:`%{x|%d %b %H:%M}<br>PnL: %{y:.2f} ${quote}<extra>${labels[name]}</extra>`});
+    }
+  }
+  Plotly.react('zoneEquityChart',curves,{...baseLayout(),showlegend:true,hovermode:'x unified',
+    legend:{orientation:'h',font:{color:css('--muted')}},margin:{l:58,r:20,t:22,b:40},
+    xaxis:{type:'date',gridcolor:css('--line')},
+    yaxis:{title:`PnL · ${quote}`,gridcolor:css('--line'),zeroline:true,zerolinecolor:css('--muted'),zerolinewidth:1}},plotConfig);
 }
 document.addEventListener('DOMContentLoaded',()=>{
-  $('zoneDraw').onclick=()=>{if(!chartView()?.candles?.length){zoneMessage('Сначала загрузите котировки на график.',true);return;}zoneDrawState(!zoneDrawing);};
+  ['lower','upper','grids','investment','mode','fee','takerFee','marketSlippage','quoteReserve','baseReserve',
+   'executionPath','finishMode','triggerEnabled','triggerPrice','tpsl','takeProfit','stopLoss','sellOnStop'].forEach(id=>{
+    $(id).addEventListener('input',zoneFormParametersChanged);$(id).addEventListener('change',zoneFormParametersChanged);
+  });
+  $('zoneDraw').onclick=()=>{if(!chartView()?.candles?.length){zoneMessage('Сначала загрузите котировки на график.',true);return;}
+    zoneActive=true;zoneSyncActiveToForm();drawPrice();zoneDrawState(!zoneDrawing);};
   $('zoneCalculate').onclick=()=>zoneRun().catch(e=>zoneMessage(e.message,true));
   $('zoneCancel').onclick=()=>{if(zoneJob)api('/api/research/cancel',{id:zoneJob}).catch(e=>zoneMessage(e.message,true));};
-  $('zonePolicy').onchange=()=>{zoneRenderResult();if(chartView())drawPrice();};
+  $('zonePolicy').onchange=()=>{zoneRenderResult();if(zoneActive)zoneRenderSummary();if(chartView())drawPrice();};
   $('zoneSaveReport').onclick=async()=>{
     if(!zoneResult)return;
     $('zoneSaveReport').disabled=true;$('zoneReportLink').textContent='Создание страницы…';
