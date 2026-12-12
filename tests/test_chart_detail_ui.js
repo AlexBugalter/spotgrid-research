@@ -39,6 +39,14 @@ function setup(view) {
   return context;
 }
 
+test('a delayed programmatic peer-range event cannot restore a stale viewport', () => {
+  const context = setup({start: 1000, end: 9000, requested_seconds: 300});
+  const initial = [new Date(3000000).toISOString(), new Date(6000000).toISOString()];
+  vm.runInContext('state.chartRange = ' + JSON.stringify(initial), context);
+  context.chartRangeChanged({...rangeEvent(2000, 5000), 'meta.spotgridRangeSync': true});
+  assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(state.chartRange)', context)), initial);
+});
+
 function rangeEvent(start, end) {
   return {'xaxis.range[0]': new Date(start * 1000).toISOString(),
     'xaxis.range[1]': new Date(end * 1000).toISOString()};

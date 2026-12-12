@@ -175,7 +175,7 @@ class Handler(BaseHTTPRequestHandler):
         query=parse_qs(parsed.query)
         try:
             if parsed.path=='/api/bootstrap':
-                self.send(200,dict(profiles=PROFILES,catalog=STORE.catalog(),version='0.4',workspace=str(market.ROOT),
+                self.send(200,dict(profiles=PROFILES,catalog=STORE.catalog(),version='0.5.0',workspace=str(market.ROOT),
                                    capabilities={'reports':True,'agent_api':True,'parallel_compute':True},snapshot='2026-10-20 / 21'))
             elif parsed.path=='/api/compute/agents':
                 from .worker_monitor import hardware_info

@@ -99,7 +99,7 @@ function zoneGridShapes(layout){
   }
   return true;
 }
-function zoneDrawState(value){zoneDrawing=value;const button=$('zoneDraw');button.classList.toggle('active',value);button.setAttribute('aria-pressed',String(value));button.textContent=value?'▣ Рисуйте на графике':'▭ Зона';const node=$('priceChart');if(node?._fullLayout)Plotly.relayout(node,{dragmode:value?'drawrect':'pan'});if(typeof updateTradingZones==='function')updateTradingZones();}
+function zoneDrawState(value){if(value)cancelTradingDrawing();if(value&&priceTV?.measuring)setTradingMeasure(false);zoneDrawing=value;const button=$('zoneDraw');button.classList.toggle('active',value);button.setAttribute('aria-pressed',String(value));button.textContent=value?'▣ Рисуйте на графике':'▭ Зона';const node=$('priceChart');if(node?._fullLayout)Plotly.relayout(node,{dragmode:value?'drawrect':'pan'});if(typeof updateTradingZones==='function')updateTradingZones();}
 function zoneProfileChanged(){
   clearTimeout(zoneTimer);zoneRevision++;zoneResult=null;
   try{const saved=JSON.parse(localStorage.getItem('spotgrid-zones-'+zoneKey())||'[]');
